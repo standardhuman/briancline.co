@@ -153,7 +153,9 @@ test.describe('schedule.briancline.co (sailing booking)', () => {
     // Slot buttons start with the Pacific time; visitors in other time zones
     // also see their local time after it.
     const slot = page.getByRole('button', { name: /^\d{1,2}:\d{2}\s?(AM|PM)\b/ }).first();
-    const none = page.getByText(/no (available )?times|fully booked|no availability/i).first();
+    // A fully blocked day shows "No available time slots for this date."
+    // (TimeSlots.tsx in the scheduler repo, which has no test ids to match on).
+    const none = page.getByText(/no available|no (open )?(times|slots)|fully booked/i).first();
     await expect(slot.or(none), 'Scheduler: after picking a date, neither time slots nor a "no times" message appeared').toBeVisible({ timeout: 5000 });
     expectNoPageErrors(errors, 'Scheduler');
   });
