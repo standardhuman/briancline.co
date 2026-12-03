@@ -104,9 +104,17 @@ async function prerender() {
   const analyticsHost = (() => {
     try { return process.env.VITE_POSTHOG_HOST ? new URL(process.env.VITE_POSTHOG_HOST).host : ''; } catch { return ''; }
   })();
+  // src/analytics.js posts to the same-origin /tide proxy by default, so a
+  // request to /tide/ on any host counts as analytics too.
   context.on('request', (request) => {
     const url = request.url();
-    if (/posthog/i.test(url) || (analyticsHost && new URL(url).host === analyticsHost)) {
+    let parsed = null;
+    try { parsed = new URL(url); } catch { /* data: and similar */ }
+    if (
+      /posthog/i.test(url)
+      || (parsed && parsed.pathname.startsWith('/tide/'))
+      || (analyticsHost && parsed && parsed.host === analyticsHost)
+    ) {
       analyticsRequests.push(url);
     }
   });

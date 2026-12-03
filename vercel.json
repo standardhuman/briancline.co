@@ -68,6 +68,9 @@
     }
   ],
   "rewrites": [
+    { "source": "/tide/static/:path(.*)", "destination": "https://us-assets.i.posthog.com/static/:path" },
+    { "source": "/tide/array/:path(.*)", "destination": "https://us-assets.i.posthog.com/array/:path" },
+    { "source": "/tide/:path(.*)", "destination": "https://us.i.posthog.com/:path" },
     { "source": "/hull-cleaning/calculator", "destination": "/services" },
     { "source": "/hull-cleaning/order", "destination": "/services" }
   ]

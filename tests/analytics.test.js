@@ -15,6 +15,7 @@ import {
   lengthBucket,
   normalizeFrequency,
   normalizeServiceKey,
+  resolveApiHost,
   safeCurrentUrl,
   sanitizeAttribution,
   sanitizeProperties,
@@ -112,7 +113,8 @@ describe('initialization gates', () => {
     const { key, options } = sdk.calls.inits[0];
     expect(key).toBe('phc_test');
     expect(options).toStrictEqual({
-      api_host: 'https://us.i.posthog.com',
+      api_host: '/tide',
+      ui_host: 'https://us.posthog.com',
       autocapture: false,
       capture_pageview: false,
       capture_pageleave: false,
@@ -148,6 +150,14 @@ describe('initialization gates', () => {
     analytics.initialize();
     await analytics.whenReady();
     expect(sdk.calls.inits[0].options.api_host).toBe('https://eu.i.posthog.com');
+  });
+
+  it('posts through the /tide proxy by default and straight to PostHog only in dev', () => {
+    expect(resolveApiHost({})).toBe('/tide');
+    expect(resolveApiHost({ PROD: true, DEV: false })).toBe('/tide');
+    expect(resolveApiHost({ DEV: true })).toBe('https://us.i.posthog.com');
+    expect(resolveApiHost({ DEV: true, VITE_POSTHOG_HOST: 'https://eu.i.posthog.com' })).toBe('https://eu.i.posthog.com');
+    expect(resolveApiHost({ VITE_POSTHOG_HOST: '  ' })).toBe('/tide');
   });
 
   it('pins recording off and input masking on in the pure config builder', () => {

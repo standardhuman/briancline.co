@@ -1,5 +1,7 @@
 User-agent: *
 Allow: /
+# Analytics proxy (vercel.json rewrites it to PostHog); not a page.
+Disallow: /tide/
 
 # Search and AI crawlers are welcome, explicitly listed so no default blocks them.
 User-agent: Googlebot
