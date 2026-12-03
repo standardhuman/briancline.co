@@ -149,14 +149,17 @@ test.describe('schedule.briancline.co (sailing booking)', () => {
     expect(enabled.length, 'Scheduler: no selectable dates in the calendar').toBeGreaterThan(0);
     await enabled[Math.min(3, enabled.length - 1)].click();
 
-    await expect(page.getByText('Loading available times'), 'Scheduler: available times never finished loading (likely the google-calendar function or get_booked_slots failed)').toBeHidden({ timeout: 25000 });
-    // Slot buttons start with the Pacific time; visitors in other time zones
-    // also see their local time after it.
-    const slot = page.getByRole('button', { name: /^\d{1,2}:\d{2}\s?(AM|PM)\b/ }).first();
-    // A fully blocked day shows "No available time slots for this date."
-    // (TimeSlots.tsx in the scheduler repo, which has no test ids to match on).
-    const none = page.getByText(/no available|no (open )?(times|slots)|fully booked/i).first();
-    await expect(slot.or(none), 'Scheduler: after picking a date, neither time slots nor a "no times" message appeared').toBeVisible({ timeout: 5000 });
+    // Test ids from TimeSlots.tsx in the scheduler repo (bc-scheduler #38):
+    // "time-slots-loading" while fetching, then either "time-slots" (the slot
+    // list) or "time-slots-empty" (a fully blocked day). Matching on ids, not
+    // wording, so a copy change can't raise a false alarm.
+    const slots = page.getByTestId('time-slots');
+    const empty = page.getByTestId('time-slots-empty');
+    await expect(slots.or(empty), 'Scheduler: available times never finished loading (likely the google-calendar function or get_booked_slots failed)').toBeVisible({ timeout: 25000 });
+    await expect(page.getByTestId('time-slots-loading'), 'Scheduler: still loading after times appeared').toBeHidden();
+    if (await slots.isVisible()) {
+      await expect(slots.getByRole('button').first(), 'Scheduler: slot list rendered with no time buttons').toBeVisible();
+    }
     expectNoPageErrors(errors, 'Scheduler');
   });
 });
