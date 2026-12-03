@@ -13,8 +13,12 @@
  *   VITE_POSTHOG_KEY   Required to enable. PostHog project API key. When unset
  *                      (local dev, tests, any build without it) this module
  *                      never loads posthog-js and every call is a no-op.
- *   VITE_POSTHOG_HOST  Optional ingestion host. Defaults to
- *                      https://us.i.posthog.com.
+ *   VITE_POSTHOG_HOST  Optional ingestion host override. When unset, events
+ *                      go through the site's own /tide proxy (vercel.json
+ *                      rewrites it to PostHog), so privacy filters that block
+ *                      posthog.com addresses, such as Safari's, don't drop
+ *                      them. The Vite dev server has no rewrites, so dev
+ *                      builds post straight to https://us.i.posthog.com.
  *
  * Analytics is also skipped (posthog-js is never even downloaded) when:
  *   - the page is being prerendered (scripts/prerender.mjs sets
@@ -27,6 +31,18 @@
  */
 
 export const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
+// Same-origin reverse proxy path (see vercel.json). A neutral word on purpose:
+// blockers match names like /analytics or /posthog. Matches sailorskills.com.
+export const PROXY_API_HOST = '/tide';
+// PostHog's own app, for links the SDK builds (api_host is the proxy).
+export const POSTHOG_UI_HOST = 'https://us.posthog.com';
+
+/** The ingestion host: env override, else the direct host in dev, else the proxy. */
+export function resolveApiHost(env = {}) {
+  const override = trimmed(env?.VITE_POSTHOG_HOST);
+  if (override) return override;
+  return env?.DEV === true ? DEFAULT_POSTHOG_HOST : PROXY_API_HOST;
+}
 
 export const ANALYTICS_EVENTS = Object.freeze([
   '$pageview',
@@ -332,6 +348,7 @@ export function internalTrafficFlag({ location, storage } = {}) {
 export function buildPosthogConfig({ apiHost, getCurrentUrl, beforeSend }) {
   return {
     api_host: apiHost,
+    ui_host: POSTHOG_UI_HOST,
     // Manual pageviews on SPA route changes; no automatic DOM capture of any
     // kind (so no form input values can ever be captured).
     autocapture: false,
@@ -381,7 +398,7 @@ export function createAnalytics({
   getStorage = () => globalThis.localStorage,
 } = {}) {
   const key = trimmed(env?.VITE_POSTHOG_KEY);
-  const apiHost = trimmed(env?.VITE_POSTHOG_HOST) || DEFAULT_POSTHOG_HOST;
+  const apiHost = resolveApiHost(env);
   // idle -> loading -> ready, or disabled (no key, prerender, DNT, load failure)
   let state = 'idle';
   let sdk = null;
