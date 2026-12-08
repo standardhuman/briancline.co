@@ -7,12 +7,9 @@ import { readFileSync } from 'node:fs';
 import {
   calculateEstimate,
   conditionPriceRange,
-  lookupFouling,
   RATES,
   SURCHARGES,
   RUNNING_GEAR_MULTIPLIER,
-  PAINT_AGE_OPTIONS,
-  LAST_CLEANED_OPTIONS,
 } from '../src/services/lib/diving-calculator.js';
 import {
   buildPricingSummary,
@@ -58,13 +55,9 @@ describe('pricing summary', () => {
     expect(two.total - one.total).toBeCloseTo(base * summary.surcharges.eachAdditionalPropeller.surcharge);
   });
 
-  it('publishes the exact growth matrix the calculator uses', () => {
-    const { matrix } = summary.growth;
-    LAST_CLEANED_OPTIONS.forEach((l, r) => {
-      PAINT_AGE_OPTIONS.forEach((p, c) => {
-        expect(matrix.cells[r][c].surcharge).toBe(lookupFouling(p.value, l.value).surcharge);
-      });
-    });
+  it('does not publish the growth matrix, only the tiers', () => {
+    expect(summary.growth.matrix).toBeUndefined();
+    expect(summary.growth.tiers.length).toBeGreaterThan(0);
   });
 
   it('serves Berkeley Marina only', () => {

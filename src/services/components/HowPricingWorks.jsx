@@ -5,9 +5,6 @@ import {
   RATES,
   SURCHARGES,
   RUNNING_GEAR_MULTIPLIER,
-  PAINT_AGE_OPTIONS,
-  LAST_CLEANED_OPTIONS,
-  lookupFouling,
 } from "../lib/diving-calculator";
 import { PROMOTION, PRICING_JSON_URL, QUOTE_API_URL, MCP_URL } from "../lib/hull-cleaning-public";
 
@@ -48,33 +45,9 @@ export default function HowPricingWorks() {
         </div>
         <div className="min-w-0">
           <h4 className="font-semibold text-foreground mb-2">Growth surcharge</h4>
-          <p className="mb-3">
+          <p>
             Cleaning adds a growth surcharge, as a percentage of the base, set by paint age and time since the last cleaning. The final price depends on the growth found at service time.
           </p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <caption className="sr-only">Growth surcharge by time since last cleaning (rows) and paint age (columns)</caption>
-              <thead>
-                <tr>
-                  <th scope="col" className="text-left font-medium text-gray-500 py-1 pr-2">Last cleaned \ Paint age</th>
-                  {PAINT_AGE_OPTIONS.map((p) => (
-                    <th key={p.value} scope="col" className="font-medium text-gray-500 py-1 px-1 text-right whitespace-nowrap">{p.label}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {LAST_CLEANED_OPTIONS.map((l) => (
-                  <tr key={l.value} className="border-t border-gray-100">
-                    <th scope="row" className="text-left font-medium text-foreground py-1 pr-2 whitespace-nowrap">{l.label}</th>
-                    {PAINT_AGE_OPTIONS.map((p) => {
-                      const s = lookupFouling(p.value, l.value).surcharge;
-                      return <td key={p.value} className="py-1 px-1 text-right tabular-nums">{s ? `+${pct(s)}` : "0%"}</td>;
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
           <p className="mt-4">
             <strong className="text-foreground">Offer:</strong> code {PROMOTION.code}, {PROMOTION.description.charAt(0).toLowerCase() + PROMOTION.description.slice(1)} {PROMOTION.terms}
           </p>
