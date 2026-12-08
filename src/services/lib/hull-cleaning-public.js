@@ -19,7 +19,6 @@ import {
   LAST_CLEANED_OPTIONS,
   calculateEstimate,
   conditionPriceRange,
-  lookupFouling,
 } from "./diving-calculator.js";
 
 export const SITE_URL = "https://briancline.co";
@@ -157,23 +156,6 @@ export const INPUT_OPTIONS = {
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-/** Effective growth surcharge for every paint-age × last-cleaned cell, using the
- *  same lookup the estimator uses (empty cells fall through to the next one). */
-function growthMatrix() {
-  return {
-    rows: "lastCleaned",
-    columns: "paintAge",
-    paintAge: PAINT_AGE_OPTIONS.map(({ value, label }) => ({ value, label })),
-    lastCleaned: LAST_CLEANED_OPTIONS.map(({ value, label }) => ({ value, label })),
-    cells: LAST_CLEANED_OPTIONS.map(({ value: last }) =>
-      PAINT_AGE_OPTIONS.map(({ value: paint }) => {
-        const f = lookupFouling(paint, last);
-        return { level: f.label, surcharge: f.surcharge };
-      })
-    ),
-  };
-}
-
 /** The whole public rate card, derived from the calculator. */
 export function buildPricingSummary() {
   return {
@@ -276,9 +258,8 @@ export function buildPricingSummary() {
     growth: {
       appliesTo: ["cleaning", "running_gear"],
       description:
-        "A growth surcharge, as a percentage of the base, set by paint age and time since the last cleaning. The customer-facing tiers are a simplified view; the matrix holds the exact values.",
+        "A growth surcharge, as a percentage of the base, set by paint age and time since the last cleaning. The final price depends on the growth found at service time.",
       tiers: CONDITION_TIERS.map(({ label, surcharge }) => ({ label, surcharge })),
-      matrix: growthMatrix(),
     },
     promotion: PROMOTION,
     notes: ESTIMATE_NOTES,
