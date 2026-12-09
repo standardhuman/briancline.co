@@ -728,10 +728,8 @@ export default function Diving() {
 
           </div>
 
-          <HowPricingWorks />
-
           {/* FAQ — full width */}
-          <Card className="p-6">
+          <Card className="p-6 mb-8">
             <h3 className="font-bold text-foreground mb-4 flex items-center gap-2">
               <HelpCircle className="w-5 h-5 text-[#0073a8]" />
               Frequently Asked Questions
@@ -745,6 +743,8 @@ export default function Diving() {
               ))}
             </Accordion>
           </Card>
+
+          <HowPricingWorks />
         </div>
       </section>
     </div>
