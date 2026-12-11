@@ -189,3 +189,41 @@ describe('invoice order email copy', () => {
     expect(html).not.toContain('<1234>');
   });
 });
+
+describe('held card order (matched an existing customer) emails', () => {
+  const held: InvoiceOrderEmailRow = {
+    ...order,
+    metadata: {
+      intake_hold: 'established_boat',
+      proposed_boat: { name: 'Raindancer <II>', make: 'Catalina', customer_phone: '5105550199' },
+      proposed_customer: { birthday: null, billing_address: { street: '9 Pier Rd', city: 'Berkeley', state: 'CA', zip: null } },
+    },
+  };
+
+  it('customer email: order received, no invoice terms, no card saved', () => {
+    const msg = buildInvoiceCustomerEmail(held);
+    expect(msg.html).toContain("We'll review it and confirm by email");
+    expect(msg.html).toContain('No card was saved with this request.');
+    expect(msg.html).not.toContain('Pay-by-invoice terms');
+    expect(msg.html).not.toContain(INVOICE_TERMS_TEXT[0]);
+  });
+
+  it('admin email: existing-customer banner, submitted details escaped, review subject', () => {
+    const msg = buildInvoiceAdminEmail(held);
+    expect(msg.subject).toBe('New Order: ORD-1042 - Cleaning & Anodes (EXISTING CUSTOMER, REVIEW)');
+    expect(msg.html).toContain('Matched an existing customer, review in Pro.');
+    expect(msg.html).toContain('Submitted details (not applied)');
+    expect(msg.html).toContain('Raindancer &lt;II&gt;');
+    expect(msg.html).toContain('9 Pier Rd, Berkeley, CA');
+    expect(msg.html).not.toContain('Pay by invoice requested, approve in Pro.');
+  });
+
+  it('an invoice order that was also held keeps the invoice copy plus the hold note', () => {
+    const msg = buildInvoiceAdminEmail({ ...held, metadata: { ...held.metadata, payment_preference: 'invoice' } });
+    expect(msg.subject).toContain('PAY BY INVOICE, EXISTING CUSTOMER, REVIEW');
+    expect(msg.html).toContain('Pay by invoice requested, approve in Pro.');
+    expect(msg.html).toContain('Matched an existing customer');
+    expect(buildInvoiceCustomerEmail({ ...held, metadata: { payment_preference: 'invoice', intake_hold: 'established_boat' } }).html)
+      .toContain('Pay-by-invoice terms');
+  });
+});

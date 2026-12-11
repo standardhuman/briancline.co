@@ -703,6 +703,15 @@ function OrderForm({ searchParams, navigate }) {
         return;
       }
 
+      // A card order the server held for review (it matched a customer already
+      // on file) comes back with no card step. The order is recorded; no card is
+      // saved, and we confirm payment when the order is reviewed.
+      if (intentType === "none") {
+        setSuccess({ orderNumber, promoApplied, heldForReview: true });
+        orderTrackerRef.current.submitted("card");
+        return;
+      }
+
       const billingDetails = {
         name: form.customerName,
         email: form.customerEmail,
@@ -744,7 +753,8 @@ function OrderForm({ searchParams, navigate }) {
     : null;
 
   // ── Success State ──
-  if (success?.paymentPreference === PAYMENT_PREFERENCE_INVOICE) {
+  if (success?.paymentPreference === PAYMENT_PREFERENCE_INVOICE || success?.heldForReview) {
+    const held = !!success.heldForReview;
     return (
       <div>
         <PageMeta title="Order Received | Brian Cline" />
@@ -754,7 +764,9 @@ function OrderForm({ searchParams, navigate }) {
           </div>
           <h1 className="text-2xl font-bold text-gray-900 mb-2">Order received.</h1>
           <p className="text-gray-600 mb-4">
-            We'll review your pay-by-invoice request and confirm by email. No card was saved.
+            {held
+              ? "Thanks. We'll review your order and confirm by email before your next service. No card was saved with this request."
+              : "We'll review your pay-by-invoice request and confirm by email. No card was saved."}
           </p>
           <p className="text-lg font-medium mb-2">
             Order Number: <span className="font-mono bg-gray-100 px-3 py-1 rounded">{success.orderNumber}</span>

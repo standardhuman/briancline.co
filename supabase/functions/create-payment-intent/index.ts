@@ -7,7 +7,19 @@ import {
   DEFAULT_ALLOWED_MARINAS,
   type LeadFormData,
 } from '../_shared/lead-validation.ts'
-import { normalizeLeadBoatId, boatLookupPlan } from '../_shared/boat-match.ts'
+import {
+  BOAT_MATCH_SELECT,
+  boatLookupPlan,
+  chooseExistingBoat,
+  customerBoatsInProvider,
+  decideIntake,
+  hasEstablishedBoat,
+  normalizeLeadBoatId,
+  planBoatWrite,
+  proposedCustomer,
+  withIntakeHoldMetadata,
+  type MatchableBoat,
+} from '../_shared/boat-match.ts'
 import { normalizeSchedulingRequest } from '../_shared/order-scheduling.ts'
 import {
   resolveProviderOwnerUserId,
@@ -229,7 +241,7 @@ const operatorSmsConfigValid = Boolean(
   /^\+[1-9]\d{7,14}$/.test(orderNotifyPhoneE164)
 )
 
-const INVOICE_ORDER_EMAIL_SELECT = `order_number, service_type, service_interval, estimate_mode, estimated_amount, estimated_min_amount, estimated_max_amount, notes, service_details, dock, slip_number, requires_review,
+const INVOICE_ORDER_EMAIL_SELECT = `order_number, service_type, service_interval, estimate_mode, estimated_amount, estimated_min_amount, estimated_max_amount, notes, service_details, dock, slip_number, requires_review, metadata,
   boat:boat_id ( name, length, make, model ), marina:marina_id ( name ), customer:customer_id ( name, email, phone )`
 
 async function sendResendEmail(message: { to: string; subject: string; html: string }): Promise<void> {
@@ -419,7 +431,7 @@ serve(async (req) => {
     }
     const isInvoice = paymentPreferenceResult.preference === 'invoice'
     const leadRequiresReview = !!lead.requiresReview
-    const requiresReview = leadRequiresReview || isInvoice
+    const baseRequiresReview = leadRequiresReview || isInvoice
 
     const auth = (formData as any).authorization
     if (!auth || typeof auth !== 'object') {
@@ -461,6 +473,8 @@ serve(async (req) => {
     }
 
     // Resolve the servicing provider BEFORE any DB write and fail closed if we can't.
+    // When DEFAULT_PROVIDER_OWNER_USER_ID is set (it is in production) the
+    // request's providerId hint is never read (_shared/provider-resolution.ts).
     // A provider-less order (provider_id = NULL) is invisible to every provider in the
     // Pro Orders queue, so it must never be created. This guard is the fix for the
     // regression where card-on-file orders were stamped with provider_id = NULL.
@@ -514,50 +528,125 @@ serve(async (req) => {
           estimated_max_amount: checkoutQuote.maxCents / 100,
         }
 
-    const { data: customer, error: customerError } = await supabase
-      .from('customers').upsert({
-        email: formData.customerEmail, name: formData.customerName,
-        phone: formData.customerPhone, birthday: formData.customerBirthday || null,
-      }, { onConflict: 'email' }).select().single()
-    if (customerError) throw customerError
+    // ── Who is this, and what may this anonymous request write? ──
+    // This endpoint has no session, so it may only create new records or update
+    // a boat that is still a LEAD. A boat that is already a customer's (and the
+    // customer's own profile, billing address and Stripe record) is never
+    // written from here: the order is attached and held for review instead, with
+    // the submitted values on the order (see _shared/boat-match.ts). All lookups
+    // are scoped to this provider and parameterized; a lookup error fails closed.
+    const { data: existingCustomer, error: existingCustomerError } = await supabase
+      .from('customers').select('*').eq('email', formData.customerEmail).maybeSingle()
+    if (existingCustomerError) throw existingCustomerError
+
+    const isBoatOrder = formData.service !== 'Item Recovery'
+    const leadBoatId = isBoatOrder ? normalizeLeadBoatId((formData as any).leadBoatId) : null
+    let idBoat: MatchableBoat | null = null
+    const byCustomerId: MatchableBoat[] = []
+    const byCustomerEmail: MatchableBoat[] = []
+    for (const lookup of boatLookupPlan(leadBoatId, providerOwnerUserId, {
+      customerId: existingCustomer?.id ?? null, customerEmail: formData.customerEmail,
+    })) {
+      if (lookup.kind === 'id') {
+        const { data, error } = await supabase.from('boats').select(BOAT_MATCH_SELECT)
+          .eq('id', lookup.id).eq('provider_id', lookup.providerOwnerUserId)
+          .limit(1).maybeSingle()
+        if (error) throw error
+        idBoat = data ?? null
+      } else if (lookup.kind === 'by-customer-id') {
+        const { data, error } = await supabase.from('boats').select(BOAT_MATCH_SELECT)
+          .eq('provider_id', lookup.providerOwnerUserId).eq('customer_id', lookup.customerId)
+          .limit(500)
+        if (error) throw error
+        byCustomerId.push(...(data || []))
+      } else {
+        const { data, error } = await supabase.from('boats').select(BOAT_MATCH_SELECT)
+          .eq('provider_id', lookup.providerOwnerUserId).ilike('customer_email', lookup.emailPattern)
+          .limit(500)
+        if (error) throw error
+        byCustomerEmail.push(...(data || []))
+      }
+    }
+    const customerBoats = customerBoatsInProvider(
+      { byCustomerId, byCustomerEmail }, providerOwnerUserId, formData.customerEmail,
+    )
+    const existingBoat = isBoatOrder
+      ? chooseExistingBoat({
+          idRow: idBoat, customerBoats, boatName: formData.boatName,
+          customerEmail: formData.customerEmail, providerOwnerUserId,
+        })
+      : null
+    const intake = decideIntake({
+      matchedBoat: existingBoat,
+      customerHasEstablishedBoat: hasEstablishedBoat(customerBoats),
+      baseRequiresReview,
+    })
+    const requiresReview = intake.requiresReview
+    if (intake.hold) {
+      console.log(`[create-payment-intent] intake held for review: ${intake.hold}${existingBoat ? ` boat=${existingBoat.id}` : ''}`)
+    }
+
+    // The customers row: upserted as before on the normal path. On a held order
+    // an existing row is used untouched (no name / phone / birthday overwrite);
+    // only an email with no row yet gets a new one.
+    let customer: any = existingCustomer
+    if (intake.writeCustomerProfile || !existingCustomer) {
+      const { data: upserted, error: customerError } = await supabase
+        .from('customers').upsert({
+          email: formData.customerEmail, name: formData.customerName,
+          phone: formData.customerPhone, birthday: formData.customerBirthday || null,
+        }, { onConflict: 'email' }).select().single()
+      if (customerError) throw customerError
+      customer = upserted
+    }
     if (!customer) throw new Error('Failed to create or retrieve customer')
 
-    let stripeCustomer; let needsNewCustomer = false
-    if (customer.stripe_customer_id) {
-      try {
-        stripeCustomer = await stripe.customers.retrieve(customer.stripe_customer_id)
-        if ((stripeCustomer as any).deleted) needsNewCustomer = true
-      } catch { needsNewCustomer = true }
-    } else {
-      needsNewCustomer = true
+    // Stripe: normal path only. A held order makes no Stripe call at all: no
+    // SetupIntent on an existing customer's Stripe record (which would attach a
+    // card to it and, for a recurring order, switch on auto-charge in the
+    // webhook), and no new Stripe customer linked to an existing customers row.
+    let stripeCustomer: any = null
+    if (intake.useStripe) {
+      let needsNewCustomer = false
+      if (customer.stripe_customer_id) {
+        try {
+          stripeCustomer = await stripe.customers.retrieve(customer.stripe_customer_id)
+          if ((stripeCustomer as any).deleted) needsNewCustomer = true
+        } catch { needsNewCustomer = true }
+      } else {
+        needsNewCustomer = true
+      }
+      if (needsNewCustomer) {
+        stripeCustomer = await stripe.customers.create({
+          email: formData.customerEmail, name: formData.customerName, phone: formData.customerPhone,
+          address: {
+            line1: formData.billingAddress, city: formData.billingCity, state: formData.billingState, country: 'US',
+          },
+        })
+        // Pre-order writes reference the customer email: `orderNumber` is not
+        // generated until the order row is created, further down.
+        const { error: linkError } = await supabase.from('customers')
+          .update({ stripe_customer_id: stripeCustomer.id }).eq('id', customer.id)
+        if (linkError) logCheckoutWriteFailure('customers', `email:${formData.customerEmail}`, linkError)
+      }
     }
-    if (needsNewCustomer) {
-      stripeCustomer = await stripe.customers.create({
-        email: formData.customerEmail, name: formData.customerName, phone: formData.customerPhone,
-        address: {
-          line1: formData.billingAddress, city: formData.billingCity, state: formData.billingState, country: 'US',
-        },
-      })
-      // Pre-order writes reference the customer email: `orderNumber` is not
-      // generated until the order row is created, further down.
-      const { error: linkError } = await supabase.from('customers')
-        .update({ stripe_customer_id: stripeCustomer.id }).eq('id', customer.id)
-      if (linkError) logCheckoutWriteFailure('customers', `email:${formData.customerEmail}`, linkError)
-    }
+    const orderStripeCustomerId: string | null = stripeCustomer?.id ?? null
 
-    const { data: existingAddress } = await supabase.from('addresses')
-      .select('*').eq('customer_id', customer.id).eq('type', 'billing').single()
-    const addressData = {
-      customer_id: customer.id, type: 'billing', street: formData.billingAddress,
-      city: formData.billingCity, state: formData.billingState, zip: formData.billingZip || null,
-    }
-    if (existingAddress) {
-      const { error: addressError } = await supabase.from('addresses')
-        .update(addressData).eq('id', existingAddress.id)
-      if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
-    } else {
-      const { error: addressError } = await supabase.from('addresses').insert(addressData)
-      if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
+    if (intake.writeBillingAddress) {
+      const { data: existingAddress } = await supabase.from('addresses')
+        .select('*').eq('customer_id', customer.id).eq('type', 'billing').single()
+      const addressData = {
+        customer_id: customer.id, type: 'billing', street: formData.billingAddress,
+        city: formData.billingCity, state: formData.billingState, zip: formData.billingZip || null,
+      }
+      if (existingAddress) {
+        const { error: addressError } = await supabase.from('addresses')
+          .update(addressData).eq('id', existingAddress.id)
+        if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
+      } else {
+        const { error: addressError } = await supabase.from('addresses').insert(addressData)
+        if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
+      }
     }
 
     // Link the order to an EXISTING marinas row (provider-scoped, case/space-
@@ -580,8 +669,9 @@ serve(async (req) => {
       }
     }
 
-    let boat = null
-    if (formData.service !== 'Item Recovery') {
+    let boat: any = null
+    let proposedBoat: Record<string, unknown> | null = null
+    if (isBoatOrder) {
       const boatData: any = {
         customer_id: customer.id, provider_id: providerOwnerUserId,
         customer_name: formData.customerName,
@@ -602,48 +692,31 @@ serve(async (req) => {
         if (formData.serviceDetails.hullType) boatData.hull_type = formData.serviceDetails.hullType
         if (formData.serviceDetails.twinEngines !== undefined) boatData.twin_engines = formData.serviceDetails.twinEngines
       }
-      // Find the boat to attach to, in plan order (see _shared/boat-match.ts):
-      // an explicit lead-boat id (the field-capture link's `leadBoatId`) FIRST,
-      // scoped to the resolved provider so a stale/foreign id can't touch another
-      // tenant's boat and simply falls through; then the legacy heuristic. The id
-      // path is the fix for phone-only / placeholder-named leads, which the
-      // (customer_id | customer_email, name) heuristic can never match (Pro sets
-      // no customer_id and a phone-only lead has no email). Old links carry no
-      // leadBoatId and resolve exactly as before.
-      const leadBoatId = normalizeLeadBoatId((formData as any).leadBoatId)
-      let existingBoat: any = null
-      for (const lookup of boatLookupPlan(leadBoatId, providerOwnerUserId)) {
-        let row: any = null
-        if (lookup.kind === 'id') {
-          const { data } = await supabase.from('boats').select('*')
-            .eq('id', lookup.id).eq('provider_id', lookup.providerOwnerUserId)
-            .limit(1).maybeSingle()
-          row = data
-        } else {
-          const { data } = await supabase.from('boats').select('*')
-            .or(`and(customer_id.eq.${customer.id},name.eq.${formData.boatName}),and(customer_email.eq.${formData.customerEmail},name.eq.${formData.boatName})`)
-            .limit(1).maybeSingle()
-          row = data
+      // The match was made above (existingBoat). planBoatWrite: no match ⇒ a new
+      // lead boat; a lead ⇒ updated, never re-stamping a provider_id/customer_id
+      // already set to something else; an established boat ⇒ NO write, the
+      // order attaches to it and the submitted fields go on the order.
+      const write = planBoatWrite(existingBoat, boatData)
+      if (write.action === 'attach') {
+        boat = existingBoat
+        proposedBoat = write.proposedBoat
+      } else if (write.action === 'update') {
+        // Pro charges resolve the Stripe customer from boats.stripe_customer_id;
+        // a boat without it gets a twin Stripe customer at first charge. Stamp it
+        // on a lead that has none. Never overwrite a different existing id.
+        if (!existingBoat?.stripe_customer_id) {
+          if (orderStripeCustomerId) write.patch.stripe_customer_id = orderStripeCustomerId
+        } else if (orderStripeCustomerId && existingBoat.stripe_customer_id !== orderStripeCustomerId) {
+          console.warn(`[checkout-boat-stripe-mismatch] boat=${existingBoat.id} boat_stripe=${existingBoat.stripe_customer_id} checkout_stripe=${orderStripeCustomerId} — boat id kept`)
         }
-        if (row) { existingBoat = row; break }
-      }
-      // Pro charges resolve the Stripe customer from boats.stripe_customer_id; a
-      // boat without it gets a twin Stripe customer at first charge. Stamp it on a
-      // new boat, or an existing boat that has none. Never overwrite a different
-      // existing id (it may be the customer's real, card-on-file record).
-      if (!existingBoat?.stripe_customer_id) {
-        boatData.stripe_customer_id = stripeCustomer.id
-      } else if (existingBoat.stripe_customer_id !== stripeCustomer.id) {
-        console.warn(`[checkout-boat-stripe-mismatch] boat=${existingBoat.id} boat_stripe=${existingBoat.stripe_customer_id} checkout_stripe=${stripeCustomer.id} — boat id kept`)
-      }
-      if (existingBoat) {
         const { data: updatedBoat, error: boatError } = await supabase.from('boats')
-          .update(boatData).eq('id', existingBoat.id).select().single()
+          .update(write.patch).eq('id', write.id).eq('provider_id', providerOwnerUserId).select().single()
         if (boatError) logCheckoutWriteFailure('boats', `email:${formData.customerEmail}`, boatError)
         boat = updatedBoat
       } else {
+        if (orderStripeCustomerId) write.row.stripe_customer_id = orderStripeCustomerId
         const { data: newBoat, error: boatError } = await supabase.from('boats')
-          .insert(boatData).select().single()
+          .insert(write.row).select().single()
         if (boatError) logCheckoutWriteFailure('boats', `email:${formData.customerEmail}`, boatError)
         boat = newBoat
       }
@@ -679,9 +752,14 @@ serve(async (req) => {
       // the customer abandoned before switching to invoice must not swallow the
       // invoice request.
       if (isInvoice) dupQuery = dupQuery.eq('metadata->>payment_preference', 'invoice')
+      // A held order (no SetupIntent) dedupes only against earlier held orders,
+      // and a normal order never against a held one.
+      dupQuery = intake.hold
+        ? dupQuery.not('metadata->>intake_hold', 'is', null)
+        : dupQuery.is('metadata->>intake_hold', null)
       const { data: recentDup } = (await dupQuery.maybeSingle()) as { data: any }
-      if (isInvoice && recentDup) {
-        console.log(`[create-payment-intent] Idempotent reuse of recent invoice order ${recentDup.order_number} (${recentDup.id})`)
+      if ((isInvoice || intake.hold) && recentDup) {
+        console.log(`[create-payment-intent] Idempotent reuse of recent ${isInvoice ? 'invoice' : 'held'} order ${recentDup.order_number} (${recentDup.id})`)
         return new Response(JSON.stringify({
           clientSecret: null, intentType: 'none',
           orderId: recentDup.id, orderNumber: recentDup.order_number,
@@ -761,11 +839,20 @@ serve(async (req) => {
     if (isInvoice) {
       orderData.metadata = withInvoiceMetadata(orderData.metadata)
     }
+    if (intake.hold) {
+      // Same key and shape as Pro's hosted intake (metadata.proposed_boat: the
+      // boat columns that would have been written, minus customer_id /
+      // provider_id / is_active / stripe_customer_id), so one Orders UI can show
+      // both. proposed_customer carries the contact + billing values not written.
+      orderData.metadata = withIntakeHoldMetadata(orderData.metadata, intake.hold, {
+        proposedBoat, proposedCustomer: proposedCustomer(formData),
+      })
+    }
     const { data: order, error: orderError } = await supabase.from('service_orders').insert(orderData).select().single()
     if (orderError) throw orderError
     if (!order) throw new Error('Failed to create order')
 
-    if (formData.serviceInterval !== 'one-time' && !requiresReview) {
+    if (formData.serviceInterval !== 'one-time' && !requiresReview && intake.createServiceRows) {
       const intervalMonths = INTERVAL_MONTHS[String(formData.serviceInterval || '')] || 1
       // This is the row that makes a recurring order actually recur. If it is
       // lost the order still completes and the card is still saved, so the
@@ -793,7 +880,7 @@ serve(async (req) => {
       '3': 'quarterly', quarterly: 'quarterly', '6': 'biannual', biannual: 'biannual',
     }
     const customerServiceData = {
-      customer_id: stripeCustomer.id, boat_id: boat?.id || null,
+      customer_id: orderStripeCustomerId, boat_id: boat?.id || null,
       service_type: serviceTypeMap[String(formData.service || '')] || 'onetime_cleaning',
       service_name: formData.service,
       frequency: frequencyMap[String(formData.serviceInterval || '')] || 'one-time',
@@ -805,10 +892,12 @@ serve(async (req) => {
       status: requiresReview ? 'pending_review' : 'active',
       notes: formData.customerNotes || null,
     }
-    const { error: customerServiceError } = await supabase
-      .from('customer_services').insert(customerServiceData)
-    if (customerServiceError) {
-      logCheckoutWriteFailure('customer_services', orderNumber, customerServiceError)
+    if (intake.createServiceRows) {
+      const { error: customerServiceError } = await supabase
+        .from('customer_services').insert(customerServiceData)
+      if (customerServiceError) {
+        logCheckoutWriteFailure('customer_services', orderNumber, customerServiceError)
+      }
     }
 
     const quoteMetadata: Record<string, string> = checkoutQuote.mode === 'exact'
@@ -831,12 +920,14 @@ serve(async (req) => {
       return checkoutQuote.amountCents * perYear
     })()
 
-    // ── Pay-by-invoice order: no SetupIntent, no card. ──
+    // ── Pay-by-invoice order, or an order held for review: no SetupIntent, no card. ──
     // Same authorization evidence as a card order (typed name, ToS version, IP,
-    // user agent, quote) plus the pay-by-invoice terms the customer accepted. No
-    // setup_intent.succeeded webhook will ever fire for this order, so the
-    // confirmation emails and operator SMS are sent from here (non-fatal).
-    if (isInvoice) {
+    // user agent, quote) plus, for invoice, the pay-by-invoice terms the customer
+    // accepted. No setup_intent.succeeded webhook will ever fire for this order,
+    // so the confirmation emails and operator SMS are sent from here (non-fatal).
+    // A held card order saves no card: the operator confirms payment on review
+    // (the customer's card on file, or a card link from Pro).
+    if (isInvoice || intake.hold) {
       const { data: invoiceAuthRow, error: invoiceAuthError } = await supabase
         .from('order_authorizations').insert({
           customer_id: customer.id, service_order_id: order.id, authorization_ip: remoteIp,
@@ -844,7 +935,8 @@ serve(async (req) => {
           typed_name: typedName, terms_version: auth.termsVersion,
           // The Recurring Authorization Agreement covers charging a saved card;
           // an invoice customer saved none and was not shown it.
-          recurring_terms_version: null,
+          recurring_terms_version: !isInvoice && isRecurringOrder
+            ? (auth.recurringTermsVersion || auth.termsVersion) : null,
           quote_mode: checkoutQuote.mode,
           quoted_price_cents: checkoutQuote.mode === 'exact' ? checkoutQuote.amountCents : null,
           quoted_min_cents: checkoutQuote.mode === 'range' ? checkoutQuote.minCents : null,
@@ -857,9 +949,10 @@ serve(async (req) => {
             hullType: formData.serviceDetails?.hullType, serviceDetails: formData.serviceDetails || null,
             referer: auth.referer || null,
             authorizedAt: auth.authorizedAt || new Date().toISOString(),
-            ...invoiceSnapshotFields(),
+            ...(isInvoice ? invoiceSnapshotFields() : {}),
+            ...(intake.hold ? { intakeHold: intake.hold } : {}),
           },
-          is_recurring: isRecurringOrder, stripe_customer_id: stripeCustomer.id,
+          is_recurring: isRecurringOrder, stripe_customer_id: orderStripeCustomerId,
           stripe_setup_intent_id: null,
         }).select('id').single()
       if (invoiceAuthError) {
@@ -868,7 +961,7 @@ serve(async (req) => {
       }
 
       const { error: linkInvoiceOrderError } = await supabase.from('service_orders').update({
-        stripe_customer_id: stripeCustomer.id,
+        stripe_customer_id: orderStripeCustomerId,
         order_authorization_id: invoiceAuthRow.id,
       }).eq('id', order.id)
       if (linkInvoiceOrderError) logCheckoutWriteFailure('service_orders', orderNumber, linkInvoiceOrderError)
@@ -888,7 +981,7 @@ serve(async (req) => {
           stripeLivemode: stripeMode === 'live',
         },
       }))
-      console.log(`[create-payment-intent] invoice order ${orderNumber} notifications: email=${notification.email} sms=${notification.sms.status}`)
+      console.log(`[create-payment-intent] ${isInvoice ? 'invoice' : 'held'} order ${orderNumber} notifications: email=${notification.email} sms=${notification.sms.status}`)
 
       return new Response(JSON.stringify({
         clientSecret: null, intentType: 'none', orderId: order.id, orderNumber, requiresReview,
