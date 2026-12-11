@@ -1,4 +1,6 @@
-// Notifications for a pay-by-invoice order.
+// Notifications for a pay-by-invoice order, and for a card order held for
+// review because it matched an existing customer (metadata.intake_hold, see
+// _shared/boat-match.ts). Neither creates a SetupIntent.
 //
 // Card orders are announced by diving-stripe-webhook on setup_intent.succeeded.
 // An invoice order creates no SetupIntent, so that webhook never fires for it;
@@ -45,6 +47,16 @@ export interface InvoiceOrderEmailRow {
   boat: { name?: string | null; length?: number | string | null; make?: string | null; model?: string | null } | null
   marina: { name?: string | null } | null
   customer: { name?: string | null; email?: string | null; phone?: string | null } | null
+  /** service_orders.metadata: payment_preference, intake_hold, proposed_boat. */
+  metadata?: Record<string, any> | null
+}
+
+/** How the order was recorded. An order without intake_hold is an invoice
+ *  order (the only other caller), so existing rows keep their exact copy. */
+function orderKind(order: InvoiceOrderEmailRow): { invoice: boolean; held: boolean } {
+  const held = typeof order.metadata?.intake_hold === 'string' && order.metadata.intake_hold.length > 0
+  const invoice = order.metadata?.payment_preference === 'invoice' || !held
+  return { invoice, held }
 }
 
 export interface EmailMessage {
@@ -160,24 +172,30 @@ async function sendInvoiceOrderEmails(
 
 export function buildInvoiceCustomerEmail(order: InvoiceOrderEmailRow): { subject: string; html: string } {
   const quote = quoteFor(order)
+  const kind = orderKind(order)
   const name = escapeHtml(order.customer?.name || 'there')
+  const intro = kind.invoice
+    ? `Thanks for your order. You asked to pay by invoice, so we'll review your request and confirm by email before your first service. No card was saved.`
+    : `Thanks for your order. We'll review it and confirm by email before your next service. No card was saved with this request.`
   const termsList = INVOICE_TERMS_TEXT
     .map((line) => `<li style="margin:0 0 6px;">${escapeHtml(line)}</li>`)
     .join('')
   const body = `<h1 style="margin:0 0 20px;font-size:24px;font-weight:700;color:#1e293b;text-align:center;">Order Received</h1>`
     + `<p style="font-size:16px;color:#334155;margin:0 0 16px;">Hi ${name},</p>`
-    + `<p style="font-size:15px;color:#475569;margin:0 0 24px;">Thanks for your order. You asked to pay by invoice, so we'll review your request and confirm by email before your first service. No card was saved.</p>`
+    + `<p style="font-size:15px;color:#475569;margin:0 0 24px;">${intro}</p>`
     + `<table style="width:100%;border-collapse:collapse;margin-bottom:24px;">`
     + detailRow('Order Number', `<span style="font-family:monospace;font-weight:600;">${escapeHtml(order.order_number)}</span>`, true)
     + detailRow('Service', escapeHtml(order.service_type || 'Service'))
     + detailRow('Frequency', formatServiceInterval(order.service_interval), true)
     + (quote ? detailRow(quote.label, quote.value) : '')
-    + detailRow('Payment', 'Pay by invoice (pending review)', true)
+    + detailRow('Payment', kind.invoice ? 'Pay by invoice (pending review)' : 'Confirmed on review', true)
     + `</table>`
-    + `<div style="padding:14px 16px;background-color:#f0f9ff;border-left:3px solid #0097a7;border-radius:4px;margin-bottom:24px;">`
-    + `<p style="margin:0 0 8px;font-size:14px;color:#0e7490;"><strong>Pay-by-invoice terms</strong></p>`
-    + `<ul style="margin:0;padding-left:18px;font-size:13px;color:#155e75;">${termsList}</ul>`
-    + `</div>`
+    + (kind.invoice
+      ? `<div style="padding:14px 16px;background-color:#f0f9ff;border-left:3px solid #0097a7;border-radius:4px;margin-bottom:24px;">`
+        + `<p style="margin:0 0 8px;font-size:14px;color:#0e7490;"><strong>Pay-by-invoice terms</strong></p>`
+        + `<ul style="margin:0;padding-left:18px;font-size:13px;color:#155e75;">${termsList}</ul>`
+        + `</div>`
+      : '')
     + `<p style="font-size:14px;color:#64748b;margin:0;">Questions? Reach me at <a href="mailto:diving@briancline.co" style="color:#1565c0;text-decoration:none;">diving@briancline.co</a></p>`
   return {
     subject: `Order received: ${order.order_number}`,
@@ -190,6 +208,7 @@ export function buildInvoiceAdminEmail(
   options: { marinaNeedsReview?: boolean } = {},
 ): { subject: string; html: string } {
   const quote = quoteFor(order)
+  const kind = orderKind(order)
   const customer = order.customer || {}
   const boat = order.boat || {}
   const breakdown = order.service_details?.breakdown as
@@ -199,8 +218,14 @@ export function buildInvoiceAdminEmail(
   const marinaNote = options.marinaNeedsReview
     ? `<p style="margin:8px 0 0;font-size:14px;color:#92400e;">The marina is also not on the standard list. Verify it before scheduling.</p>`
     : ''
+  const holdNote = kind.held
+    ? `<p style="margin:${kind.invoice ? '8px 0 0' : '0'};font-size:14px;color:#92400e;"><strong>Matched an existing customer, review in Pro.</strong> This came from the public order form, so the boat, customer and billing records were NOT changed${kind.invoice ? '' : ' and no card was saved'}. The submitted details are below; apply them in Pro only if they are right.</p>`
+    : ''
   const banner = `<div style="margin-bottom:20px;padding:14px 16px;background-color:#fef3c7;border-left:3px solid #f59e0b;border-radius:4px;">`
-    + `<p style="margin:0;font-size:14px;color:#92400e;"><strong>Pay by invoice requested, approve in Pro.</strong> No card was saved. This order is held for review and no recurring schedule was created.</p>`
+    + (kind.invoice
+      ? `<p style="margin:0;font-size:14px;color:#92400e;"><strong>Pay by invoice requested, approve in Pro.</strong> No card was saved. This order is held for review and no recurring schedule was created.</p>`
+      : '')
+    + holdNote
     + marinaNote
     + `<p style="margin:8px 0 0;font-size:14px;"><a href="${PRO_REVIEW_URL}" style="color:#1565c0;">Open the review queue</a></p>`
     + `</div>`
@@ -214,6 +239,8 @@ export function buildInvoiceAdminEmail(
       + `</table>`
     : ''
 
+  const submittedSection = kind.held ? renderSubmittedDetails(order.metadata) : ''
+
   const body = banner
     + `<p style="margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#64748b;">New Order</p>`
     + `<p style="margin:0 0 8px;font-size:24px;font-weight:700;color:#1e293b;">${escapeHtml(order.order_number)}</p>`
@@ -221,7 +248,7 @@ export function buildInvoiceAdminEmail(
     + `<table style="width:100%;border-collapse:collapse;">`
     + detailRow('Service', escapeHtml(order.service_type || 'Service'), true)
     + (quote ? detailRow(quote.label, `<span style="font-weight:600;color:#059669;">${quote.value}</span>`) : '')
-    + detailRow('Payment', 'Pay by invoice requested (no card on file)', true)
+    + detailRow('Payment', kind.invoice ? 'Pay by invoice requested (no card on file)' : 'Card order held for review (no card saved)', true)
     + detailRow('Frequency', formatServiceInterval(order.service_interval))
     + `</table>`
     + sectionHeading('Customer')
@@ -238,16 +265,47 @@ export function buildInvoiceAdminEmail(
     + detailRow('Marina', escapeHtml(order.marina?.name || 'N/A'))
     + detailRow('Dock / Slip', escapeHtml([order.dock, order.slip_number].filter(Boolean).join(' / ') || 'N/A'), true)
     + `</table>`
+    + submittedSection
     + breakdownSection
     + renderSchedulingRequestAdminSection(readSchedulingRequest(order.service_details), sectionHeading)
     + (order.notes
       ? sectionHeading('Customer Notes')
         + `<p style="margin:0;font-size:14px;white-space:pre-wrap;color:#334155;">${escapeHtml(order.notes)}</p>`
       : '')
+  const subjectTag = kind.invoice
+    ? (kind.held ? 'PAY BY INVOICE, EXISTING CUSTOMER, REVIEW' : 'PAY BY INVOICE, REVIEW')
+    : 'EXISTING CUSTOMER, REVIEW'
   return {
-    subject: `New Order: ${order.order_number} - ${order.service_type || 'Service'} (PAY BY INVOICE, REVIEW)`,
+    subject: `New Order: ${order.order_number} - ${order.service_type || 'Service'} (${subjectTag})`,
     html: emailLayout(`New Order ${order.order_number}`, body),
   }
+}
+
+const SUBMITTED_BOAT_LABELS: Array<[string, string]> = [
+  ['name', 'Boat name'], ['make', 'Make'], ['model', 'Model'], ['length', 'Length'],
+  ['type', 'Type'], ['hull_type', 'Hull'], ['twin_engines', 'Twin engines'],
+  ['marina', 'Marina'], ['dock', 'Dock'], ['slip', 'Slip'],
+  ['customer_name', 'Name'], ['customer_email', 'Email'], ['customer_phone', 'Phone'],
+]
+
+/** The submitted (not applied) boat + contact details of a held order. */
+function renderSubmittedDetails(metadata: Record<string, any> | null | undefined): string {
+  const boat = (metadata?.proposed_boat ?? {}) as Record<string, unknown>
+  const cust = (metadata?.proposed_customer ?? {}) as Record<string, any>
+  const rows: Array<[string, string]> = []
+  for (const [key, label] of SUBMITTED_BOAT_LABELS) {
+    const v = boat[key]
+    if (v !== null && v !== undefined && v !== '') rows.push([label, String(v)])
+  }
+  const addr = cust.billing_address ?? {}
+  const addrText = [addr.street, addr.city, addr.state, addr.zip].filter(Boolean).join(', ')
+  if (addrText) rows.push(['Billing address', addrText])
+  if (cust.birthday) rows.push(['Birthday', String(cust.birthday)])
+  if (rows.length === 0) return ''
+  return sectionHeading('Submitted details (not applied)')
+    + `<table style="width:100%;border-collapse:collapse;">`
+    + rows.map(([label, value], i) => detailRow(label, escapeHtml(value), i % 2 === 0)).join('')
+    + `</table>`
 }
 
 function quoteFor(order: InvoiceOrderEmailRow): FormattedCheckoutQuote | null {

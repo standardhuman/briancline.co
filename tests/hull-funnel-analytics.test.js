@@ -328,7 +328,9 @@ describe('page wiring', () => {
 
   it('order form: order_submitted fires only right after a success state is set', () => {
     const submittedCalls = [...order.matchAll(/orderTrackerRef\.current\.submitted\("(\w+)"\)/g)].map((m) => m[1]);
-    expect(submittedCalls).toStrictEqual(['invoice', 'card']);
+    // invoice, card held for review (no card step), card.
+    expect(submittedCalls).toStrictEqual(['invoice', 'card', 'card']);
+    expect(order).toMatch(/setSuccess\(\{ orderNumber, promoApplied, heldForReview: true \}\);\n\s+orderTrackerRef\.current\.submitted\("card"\);/);
     expect(order).toMatch(/setSuccess\(\{ orderNumber, promoApplied, paymentPreference: PAYMENT_PREFERENCE_INVOICE \}\);\n\s+orderTrackerRef\.current\.submitted\("invoice"\);/);
     expect(order).toMatch(/if \(result\.error\) throw result\.error;\n\n\s+setSuccess\(\{ orderNumber, promoApplied \}\);\n\s+orderTrackerRef\.current\.submitted\("card"\);/);
     const catchBlock = order.slice(order.indexOf('} catch (err) {\n      console.error("Order submission error:"'));

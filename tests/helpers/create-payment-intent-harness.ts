@@ -167,6 +167,7 @@ function emailRow(db: FakeDb) {
     dock: order.dock,
     slip_number: order.slip_number,
     requires_review: order.requires_review,
+    metadata: order.metadata ?? null,
     boat: { name: 'Raindancer II', length: 36, make: 'Catalina', model: '36' },
     marina: null,
     customer: { name: 'Pat Example', email: 'pat@example.com', phone: '5105550100' },

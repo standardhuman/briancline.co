@@ -22,7 +22,8 @@ describe('create-payment-intent marina + Stripe customer linkage', () => {
   it('resolves the marina before the boat write and links it on the boat', () => {
     const resolveAt = source.indexOf('await resolveMarina(')
     expect(resolveAt).toBeGreaterThan(-1)
-    expect(resolveAt).toBeLessThan(source.indexOf("from('boats')\n          .update(boatData)"))
+    expect(resolveAt).toBeLessThan(source.indexOf("from('boats')\n          .update(write.patch)"))
+    expect(resolveAt).toBeLessThan(source.indexOf('const write = planBoatWrite(existingBoat, boatData)'))
     expect(source).toContain('if (marinaId) boatData.marina_id = marinaId')
   })
 
@@ -36,7 +37,10 @@ describe('create-payment-intent marina + Stripe customer linkage', () => {
 
   it('stamps boats.stripe_customer_id without overwriting a different existing id', () => {
     expect(source).toContain('if (!existingBoat?.stripe_customer_id) {')
-    expect(source).toContain('boatData.stripe_customer_id = stripeCustomer.id')
+    // Stamped on a lead's update patch or a new boat's row (never on an
+    // established boat, which a public order no longer writes at all).
+    expect(source).toContain('if (orderStripeCustomerId) write.patch.stripe_customer_id = orderStripeCustomerId')
+    expect(source).toContain('if (orderStripeCustomerId) write.row.stripe_customer_id = orderStripeCustomerId')
     expect(source).toContain('[checkout-boat-stripe-mismatch]')
   })
 })
