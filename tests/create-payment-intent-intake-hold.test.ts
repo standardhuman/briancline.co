@@ -24,8 +24,9 @@ describe('create-payment-intent public intake', () => {
     expect(source).not.toContain('name.eq.${formData.boatName}');
   });
 
-  it('every boats lookup is provider-scoped and selects the match columns', () => {
-    const lookups = source.match(/from\('boats'\)\.select\(BOAT_MATCH_SELECT\)[\s\S]*?\.limit\(/g) ?? [];
+  it('every candidate boat lookup is provider-scoped and selects the match columns', () => {
+    const loop = source.slice(source.indexOf('for (const lookup of boatLookupPlan('), source.indexOf('const candidateIds ='));
+    const lookups = loop.match(/from\('boats'\)\.select\(BOAT_MATCH_SELECT\)[\s\S]*?\.limit\(/g) ?? [];
     expect(lookups.length).toBe(3);
     for (const l of lookups) expect(l).toMatch(/\.eq\('provider_id', lookup\.providerOwnerUserId\)/);
   });
@@ -38,7 +39,7 @@ describe('create-payment-intent public intake', () => {
   it('held orders skip Stripe, the profile/address overwrite and the service rows', () => {
     expect(source).toMatch(/if \(intake\.useStripe\) \{[\s\S]*?stripe\.customers\.retrieve/);
     expect(source).toMatch(/if \(intake\.writeBillingAddress\) \{[\s\S]*?from\('addresses'\)/);
-    expect(source).toMatch(/if \(intake\.writeCustomerProfile \|\| !existingCustomer\) \{[\s\S]*?from\('customers'\)\.upsert/);
+    expect(source).toMatch(/if \(!existingCustomer\) \{[\s\S]*?from\('customers'\)\.upsert[\s\S]*?\} else if \(intake\.writeCustomerProfile\) \{[\s\S]*?fillBlanks\(existingCustomer/);
     expect(source).toMatch(/if \(intake\.createServiceRows\) \{[\s\S]*?from\('customer_services'\)\.insert/);
     expect(source).toMatch(/!requiresReview && intake\.createServiceRows/);
   });
@@ -56,8 +57,18 @@ describe('create-payment-intent public intake', () => {
   });
 
   it('boat lookup errors fail closed rather than looking like a new customer', () => {
-    const block = source.slice(source.indexOf('for (const lookup of boatLookupPlan('), source.indexOf('const customerBoats ='));
-    expect((block.match(/if \(error\) throw error/g) ?? []).length).toBe(3);
+    const block = source.slice(source.indexOf('for (const lookup of boatLookupPlan('), source.indexOf('const existingBoat ='));
+    // 3 boat lookups + the committed-order read, and the 3 customer-gate reads.
+    expect((block.match(/if \(error\) throw error/g) ?? []).length).toBe(4);
+    expect(block).toContain('if (anyByIdError) throw anyByIdError');
+    expect(block).toContain('if (anyByEmailError) throw anyByEmailError');
+    expect(block).toContain('if (customerOrdersError) throw customerOrdersError');
+  });
+
+  it('the provider lookup never puts a non-uuid request id into its .or() filter', () => {
+    const fn = source.slice(source.indexOf('async findEligibleOwnerById('), source.indexOf('async findSoleEligibleOwner('));
+    expect(fn.indexOf('if (!isUuidValue(id)) return null')).toBeGreaterThan(-1);
+    expect(fn.indexOf('if (!isUuidValue(id)) return null')).toBeLessThan(fn.indexOf('.or(`'));
   });
 });
 
@@ -109,15 +120,32 @@ interface World {
   idBoat?: Record<string, unknown> | null;
   boatsByCustomerId?: Record<string, unknown>[];
   boatsByEmail?: Record<string, unknown>[];
+  /** Cross-provider customer-gate reads (no provider filter). */
+  anyBoatsById?: Record<string, unknown>[];
+  anyBoatsByEmail?: Record<string, unknown>[];
+  /** service_orders on the candidate boats / of the customer. */
+  boatOrders?: Record<string, unknown>[];
+  customerOrders?: Record<string, unknown>[];
+  address?: Record<string, unknown> | null;
 }
 
 function responder(world: World) {
   return (call: DbCall) => {
     if (call.table === 'customers' && call.op === 'select') return { data: world.customer ?? null };
+    if (call.table === 'addresses' && call.op === 'select') return { data: world.address ?? null };
     if (call.table === 'boats' && call.op === 'select') {
+      const scoped = filterValue(call, 'eq', 'provider_id') !== undefined;
       if (filterValue(call, 'eq', 'id') !== undefined) return { data: world.idBoat ?? null };
-      if (filterValue(call, 'eq', 'customer_id') !== undefined) return { data: world.boatsByCustomerId ?? [] };
-      if (filterValue(call, 'ilike', 'customer_email') !== undefined) return { data: world.boatsByEmail ?? [] };
+      if (filterValue(call, 'eq', 'customer_id') !== undefined) {
+        return { data: scoped ? world.boatsByCustomerId ?? [] : world.anyBoatsById ?? [] };
+      }
+      if (filterValue(call, 'ilike', 'customer_email') !== undefined) {
+        return { data: scoped ? world.boatsByEmail ?? [] : world.anyBoatsByEmail ?? [] };
+      }
+    }
+    if (call.table === 'service_orders' && call.op === 'select' && call.columns?.includes('stripe_payment_method_id')) {
+      if (call.filters.some((f) => f[0] === 'in' && f[1] === 'boat_id')) return { data: world.boatOrders ?? [] };
+      if (filterValue(call, 'eq', 'customer_id') !== undefined) return { data: world.customerOrders ?? [] };
     }
     return undefined;
   };
@@ -291,5 +319,99 @@ describe('public intake: leads and new customers', () => {
     expect(res.status).toBe(400);
     expect(harness.db.calls.filter((c) => c.op !== 'select' && c.op !== 'rpc')).toHaveLength(0);
     expect(harness.stripe.calls).toHaveLength(0);
+  });
+});
+
+describe('public intake: committed orders and the shared customers row', () => {
+  const custRow = (over: Record<string, unknown> = {}) => ({
+    id: 'cust-1', email: 'pat@example.com', name: 'Pat Real', phone: '', birthday: null, stripe_customer_id: null, ...over,
+  });
+
+  it('a pending boat whose order has a saved card is established: held, no writes', async () => {
+    const lead = boatRow({ client_status: 'pending' });
+    const h = await load({ boatsByEmail: [lead], boatOrders: [{ boat_id: EST_ID, status: 'pending', stripe_payment_method_id: 'pm_1' }] });
+    const res = await h.handle(form());
+    expect(res.body).toMatchObject({ intentType: 'none', requiresReview: true });
+    expect(nonSelect(h, 'boats')).toHaveLength(0);
+    expect(h.stripe.calls).toHaveLength(0);
+    expect(h.db.writes('service_orders', 'insert')[0].payload.metadata.intake_hold).toBe('established_boat');
+  });
+
+  it('a pending boat with a confirmed or completed order is established too', async () => {
+    for (const status of ['confirmed', 'completed', 'in_progress']) {
+      const h = await load({ idBoat: boatRow({ id: LEAD_ID, client_status: 'pending' }), boatOrders: [{ boat_id: LEAD_ID, status }] });
+      await h.handle(form({ leadBoatId: LEAD_ID }));
+      expect(nonSelect(h, 'boats')).toHaveLength(0);
+      h.cleanup(); harness = null;
+    }
+  });
+
+  it('customer established only with ANOTHER provider: held, customers row and Stripe untouched', async () => {
+    const elsewhere = boatRow({ id: 'x', provider_id: '99999999-9999-4999-8999-999999999999', client_status: 'active_sub' });
+    const h = await load({ customer: custRow({ stripe_customer_id: 'cus_other' }), anyBoatsByEmail: [elsewhere] });
+    const res = await h.handle(form());
+    expect(res.body).toMatchObject({ intentType: 'none', requiresReview: true });
+    expect(h.db.writes('customers')).toHaveLength(0);
+    expect(h.db.writes('addresses')).toHaveLength(0);
+    expect(h.stripe.calls).toHaveLength(0);
+    expect(h.db.writes('service_orders', 'insert')[0].payload.metadata.intake_hold).toBe('established_customer');
+  });
+
+  it('customer with a completed order and no boats: held', async () => {
+    const h = await load({ customer: custRow(), customerOrders: [{ id: 'o1', status: 'completed' }] });
+    const res = await h.handle(form());
+    expect(res.body.intentType).toBe('none');
+    expect(h.db.writes('customers')).toHaveLength(0);
+  });
+
+  it('existing stripe_customer_id this flow did not create (no orders): held, no SetupIntent', async () => {
+    const h = await load({ customer: custRow({ stripe_customer_id: 'cus_pro' }) });
+    const res = await h.handle(form());
+    expect(res.body.intentType).toBe('none');
+    expect(h.stripe.calls).toHaveLength(0);
+    expect(h.db.writes('service_orders', 'insert')[0].payload.metadata.intake_hold).toBe('existing_stripe_customer');
+  });
+
+  it('existing stripe_customer_id with another live order not from this checkout: held', async () => {
+    const h = await load({
+      customer: custRow({ stripe_customer_id: 'cus_prev' }),
+      customerOrders: [
+        { id: 'o1', status: 'pending', stripe_customer_id: 'cus_prev' },
+        { id: 'o2', status: 'pending_review', stripe_customer_id: null },
+      ],
+    });
+    const res = await h.handle(form());
+    expect(res.body.intentType).toBe('none');
+    expect(h.stripe.calls).toHaveLength(0);
+  });
+
+  it('retry after a failed card step: same Stripe customer reused, blanks filled, stored values kept', async () => {
+    const h = await load({
+      customer: custRow({ stripe_customer_id: 'cus_prev', phone: '' }),
+      customerOrders: [{ id: 'o1', status: 'pending', stripe_customer_id: 'cus_prev', stripe_payment_method_id: null }],
+      address: { id: 'addr-1', street: '9 Old Rd', city: 'Berkeley', state: 'CA', zip: null },
+    });
+    const res = await h.handle(form());
+    expect(res.status).toBe(200);
+    expect(res.body.intentType).toBe('setup');
+    expect(h.stripe.named('customers.retrieve')).toEqual([['customers.retrieve', 'cus_prev']]);
+    expect(h.db.writes('customers', 'upsert')).toHaveLength(0);
+    const [custUpd] = h.db.writes('customers', 'update');
+    expect(custUpd.payload).toEqual({ phone: '5105550100' }); // name 'Pat Real' kept
+    const [addrUpd] = h.db.writes('addresses', 'update');
+    expect(addrUpd.payload).toEqual({ zip: '94710' }); // street '9 Old Rd' kept
+    const [order] = h.db.writes('service_orders', 'insert');
+    expect(order.payload.metadata.proposed_customer).toMatchObject({ name: 'Pat Example', billing_address: { street: '1 Main St' } });
+    expect(order.payload.metadata).not.toHaveProperty('intake_hold');
+  });
+
+  it('existing customer with no Stripe id and no history: lead path, nothing non-empty overwritten', async () => {
+    const h = await load({ customer: custRow({ name: 'Pat Example', phone: '5105550100' }) });
+    const res = await h.handle(form());
+    expect(res.body.intentType).toBe('setup');
+    expect(h.db.writes('customers', 'upsert')).toHaveLength(0);
+    expect(h.db.writes('customers', 'update').filter((c) => !('stripe_customer_id' in c.payload))).toHaveLength(0);
+    const [order] = h.db.writes('service_orders', 'insert');
+    expect(order.payload.metadata ?? {}).not.toHaveProperty('proposed_customer');
   });
 });

@@ -47,10 +47,17 @@ export interface MatchableBoat {
   client_status: string | null;
   lead_lost_at?: string | null;
   stripe_customer_id?: string | null;
+  /** Set by the caller when the boat has a committed order (isCommittedOrder):
+   *  a paying customer's boat is never a writable lead, whatever its status. */
+  has_committed_order?: boolean;
 }
 
-/** A boat a public submission may update: still a lead (same rule as Pro). */
-export function isWritableLead(boat: Pick<MatchableBoat, 'client_status' | 'lead_lost_at'>): boolean {
+/** A boat a public submission may update: still a lead (same rule as Pro),
+ *  and no order on it has been confirmed, completed or had a card saved. */
+export function isWritableLead(
+  boat: Pick<MatchableBoat, 'client_status' | 'lead_lost_at'> & { has_committed_order?: boolean },
+): boolean {
+  if (boat.has_committed_order) return false;
   if (boat.client_status === 'pending') return true;
   return boat.client_status === 'cancelled' && !!boat.lead_lost_at;
 }
@@ -172,16 +179,106 @@ export function hasEstablishedBoat(customerBoats: MatchableBoat[]): boolean {
   return customerBoats.some((b) => !isWritableLead(b));
 }
 
-export type IntakeHold = 'established_boat' | 'established_customer';
+/** The service_orders columns the committed-order checks read. */
+export const ORDER_CHECK_SELECT = 'id, boat_id, status, stripe_customer_id, stripe_payment_method_id';
+
+export interface CheckedOrder {
+  id?: string;
+  boat_id?: string | null;
+  status: string | null;
+  stripe_customer_id?: string | null;
+  stripe_payment_method_id?: string | null;
+}
+
+/** Statuses Pro gives an order once the operator has taken it on. */
+export const COMMITTED_ORDER_STATUSES = ['confirmed', 'in_progress', 'completed'];
+
+/** An order that makes its boat / customer a real customer: confirmed,
+ *  in progress or completed in Pro, or a card was saved on it (the webhook
+ *  stamps stripe_payment_method_id on setup_intent.succeeded). */
+export function isCommittedOrder(order: CheckedOrder): boolean {
+  return COMMITTED_ORDER_STATUSES.includes(order.status ?? '') || !!order.stripe_payment_method_id;
+}
+
+/** Flag every boat that has a committed order (see isWritableLead). */
+export function markCommittedBoats<T extends MatchableBoat>(boats: T[], orders: CheckedOrder[]): T[] {
+  const committed = new Set(orders.filter(isCommittedOrder).map((o) => o.boat_id).filter(Boolean) as string[]);
+  return boats.map((b) => (committed.has(b.id) ? { ...b, has_committed_order: true } : b));
+}
+
+export type IntakeHold = 'established_boat' | 'established_customer' | 'existing_stripe_customer';
+
+const UNFINISHED_CHECKOUT_STATUSES = ['pending', 'pending_review'];
+
+/**
+ * Whether the existing customers row (keyed by email, with NO tenant column, so
+ * shared by every provider) is someone's established customer, and so must not
+ * be written by an anonymous request. In doubt, hold:
+ *   * any established boat with ANY provider (by customer_id or email);
+ *   * any committed order (isCommittedOrder);
+ *   * a stripe_customer_id that this site's own lead flow did not create: the
+ *     row is only safe to put a SetupIntent on when at least one earlier order
+ *     carries that same Stripe customer and every non-cancelled earlier order is
+ *     an unfinished checkout of it (pending / pending_review, no card saved).
+ *     That is the retry after a failed card step. Anything else holds.
+ */
+export function customerGate(args: {
+  customer: { stripe_customer_id?: string | null } | null;
+  boatsAnyProvider: MatchableBoat[];
+  orders: CheckedOrder[];
+}): IntakeHold | null {
+  const { customer, boatsAnyProvider, orders } = args;
+  if (!customer) return null;
+  if (boatsAnyProvider.some((b) => !isWritableLead(b))) return 'established_customer';
+  if (orders.some(isCommittedOrder)) return 'established_customer';
+  const stripeId = customer.stripe_customer_id;
+  if (stripeId) {
+    const createdHere = orders.some((o) => o.stripe_customer_id === stripeId);
+    const allUnfinished = orders
+      .filter((o) => o.status !== 'cancelled')
+      .every((o) =>
+        UNFINISHED_CHECKOUT_STATUSES.includes(o.status ?? '') &&
+        !o.stripe_payment_method_id &&
+        o.stripe_customer_id === stripeId);
+    if (!createdHere || !allUnfinished) return 'existing_stripe_customer';
+  }
+  return null;
+}
+
+function blank(v: unknown): boolean {
+  return v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+}
+
+/**
+ * Fill-blanks-only patch for an existing row: a submitted value is written only
+ * where the stored value is empty. `conflicts` lists the keys where both are set
+ * and differ (trimmed, case-insensitive), which the caller records on the order
+ * as metadata.proposed_customer instead of writing.
+ */
+export function fillBlanks(
+  existing: Record<string, unknown> | null | undefined,
+  submitted: Record<string, unknown>,
+): { patch: Record<string, unknown>; conflicts: string[] } {
+  const patch: Record<string, unknown> = {};
+  const conflicts: string[] = [];
+  for (const [k, v] of Object.entries(submitted)) {
+    if (blank(v)) continue;
+    const cur = existing?.[k];
+    if (blank(cur)) patch[k] = v;
+    else if (String(cur).trim().toLowerCase() !== String(v).trim().toLowerCase()) conflicts.push(k);
+  }
+  return { patch, conflicts };
+}
 
 export interface IntakeDecision {
   /** Why the order is held, or null for the normal flow. */
   hold: IntakeHold | null;
   /** Order goes to pending_review. */
   requiresReview: boolean;
-  /** May overwrite the customers row's name / phone / birthday. */
+  /** May write the customers row's name / phone / birthday (an existing row:
+   *  blank fields only, see fillBlanks). */
   writeCustomerProfile: boolean;
-  /** May overwrite the customer's billing address. */
+  /** May write the billing address (an existing one: blank fields only). */
   writeBillingAddress: boolean;
   /** May touch Stripe (retrieve/create the Stripe customer, create a SetupIntent). */
   useStripe: boolean;
@@ -199,14 +296,14 @@ export interface IntakeDecision {
  */
 export function decideIntake(args: {
   matchedBoat: MatchableBoat | null;
-  customerHasEstablishedBoat: boolean;
+  /** customerGate()'s result, or 'established_customer' when the customer has
+   *  an established boat in this provider (hasEstablishedBoat). */
+  customerHold: IntakeHold | null;
   baseRequiresReview: boolean;
 }): IntakeDecision {
   const hold: IntakeHold | null = args.matchedBoat && !isWritableLead(args.matchedBoat)
     ? 'established_boat'
-    : args.customerHasEstablishedBoat
-      ? 'established_customer'
-      : null;
+    : args.customerHold;
   if (hold) {
     return {
       hold, requiresReview: true, writeCustomerProfile: false, writeBillingAddress: false,
@@ -268,6 +365,15 @@ export function proposedCustomer(formData: Record<string, any>): Record<string, 
       zip: formData.billingZip || null,
     },
   };
+}
+
+/** Order metadata for a lead-path order whose submitted contact details
+ *  differ from the stored, non-empty ones (which were kept). */
+export function withProposedCustomer(
+  metadata: Record<string, unknown> | null | undefined,
+  proposed: Record<string, unknown>,
+): Record<string, unknown> {
+  return { ...(metadata ?? {}), proposed_customer: proposed };
 }
 
 /** Order metadata for a held order (merged over any existing metadata). */

@@ -20,6 +20,10 @@ import {
   planBoatWrite,
   proposedCustomer,
   withIntakeHoldMetadata,
+  isCommittedOrder,
+  markCommittedBoats,
+  customerGate,
+  fillBlanks,
 } from '../supabase/functions/_shared/boat-match.ts';
 
 const PROVIDER = '11111111-1111-1111-1111-111111111111';
@@ -189,28 +193,28 @@ describe('chooseExistingBoat', () => {
 
 describe('decideIntake', () => {
   it('no match, new customer: normal flow (Stripe, profile, address, service rows)', () => {
-    expect(decideIntake({ matchedBoat: null, customerHasEstablishedBoat: false, baseRequiresReview: false })).toEqual({
+    expect(decideIntake({ matchedBoat: null, customerHold: null, baseRequiresReview: false })).toEqual({
       hold: null, requiresReview: false, writeCustomerProfile: true, writeBillingAddress: true,
       useStripe: true, createServiceRows: true,
     });
   });
 
   it('a writable lead keeps the normal flow and the base review flag', () => {
-    const d = decideIntake({ matchedBoat: boat(), customerHasEstablishedBoat: false, baseRequiresReview: true });
+    const d = decideIntake({ matchedBoat: boat(), customerHold: null, baseRequiresReview: true });
     expect(d.hold).toBeNull();
     expect(d.requiresReview).toBe(true);
     expect(d.useStripe).toBe(true);
   });
 
   it.each(['active_sub', 'active_onetime', 'paused', null])('established boat (%s) ⇒ held: review, no writes, no Stripe', (status) => {
-    expect(decideIntake({ matchedBoat: boat({ client_status: status }), customerHasEstablishedBoat: true, baseRequiresReview: false })).toEqual({
+    expect(decideIntake({ matchedBoat: boat({ client_status: status }), customerHold: null, baseRequiresReview: false })).toEqual({
       hold: 'established_boat', requiresReview: true, writeCustomerProfile: false, writeBillingAddress: false,
       useStripe: false, createServiceRows: false,
     });
   });
 
   it('a customer with an established boat elsewhere ⇒ held even for a new boat', () => {
-    const d = decideIntake({ matchedBoat: null, customerHasEstablishedBoat: true, baseRequiresReview: false });
+    const d = decideIntake({ matchedBoat: null, customerHold: 'established_customer', baseRequiresReview: false });
     expect(d.hold).toBe('established_customer');
     expect(d.writeCustomerProfile).toBe(false);
     expect(d.useStripe).toBe(false);
@@ -290,5 +294,65 @@ describe('held-order metadata', () => {
   it('omits proposed_boat when there is none (new boat for an established customer)', () => {
     const md = withIntakeHoldMetadata(null, 'established_customer', { proposedBoat: null, proposedCustomer: null });
     expect(md).toEqual({ intake_hold: 'established_customer' });
+  });
+});
+
+describe('committed orders', () => {
+  it('confirmed / in_progress / completed or a saved card is committed', () => {
+    for (const status of ['confirmed', 'in_progress', 'completed']) expect(isCommittedOrder({ status })).toBe(true);
+    expect(isCommittedOrder({ status: 'pending', stripe_payment_method_id: 'pm_1' })).toBe(true);
+    expect(isCommittedOrder({ status: 'pending' })).toBe(false);
+    expect(isCommittedOrder({ status: 'pending_review' })).toBe(false);
+    expect(isCommittedOrder({ status: 'cancelled' })).toBe(false);
+  });
+
+  it('a pending boat with a committed order is not a writable lead', () => {
+    const [marked, other] = markCommittedBoats([boat({ id: 'a' }), boat({ id: 'b' })], [{ boat_id: 'a', status: 'completed' }]);
+    expect(isWritableLead(marked)).toBe(false);
+    expect(isWritableLead(other)).toBe(true);
+    expect(planBoatWrite(marked, { name: 'x' }).action).toBe('attach');
+  });
+});
+
+describe('customerGate (shared customers row)', () => {
+  const OTHER = boat({ provider_id: OTHER_PROVIDER, client_status: 'active_sub' });
+  it('no existing row: never held', () => {
+    expect(customerGate({ customer: null, boatsAnyProvider: [OTHER], orders: [] })).toBeNull();
+  });
+  it('an established boat with ANY provider holds', () => {
+    expect(customerGate({ customer: {}, boatsAnyProvider: [OTHER], orders: [] })).toBe('established_customer');
+  });
+  it('a committed order holds', () => {
+    expect(customerGate({ customer: {}, boatsAnyProvider: [], orders: [{ status: 'confirmed' }] })).toBe('established_customer');
+  });
+  it('a Stripe id with no order from this flow holds', () => {
+    expect(customerGate({ customer: { stripe_customer_id: 'cus_1' }, boatsAnyProvider: [], orders: [] })).toBe('existing_stripe_customer');
+    expect(customerGate({ customer: { stripe_customer_id: 'cus_1' }, boatsAnyProvider: [], orders: [{ status: 'pending', stripe_customer_id: 'cus_2' }] })).toBe('existing_stripe_customer');
+  });
+  it('a Stripe id plus another live order (not an unfinished checkout of it) holds', () => {
+    expect(customerGate({
+      customer: { stripe_customer_id: 'cus_1' }, boatsAnyProvider: [],
+      orders: [{ status: 'pending', stripe_customer_id: 'cus_1' }, { status: 'pending_review', stripe_customer_id: null }],
+    })).toBe('existing_stripe_customer');
+  });
+  it('a retry of an unfinished checkout of the same Stripe customer is allowed (cancelled orders ignored)', () => {
+    expect(customerGate({
+      customer: { stripe_customer_id: 'cus_1' }, boatsAnyProvider: [boat()],
+      orders: [{ status: 'pending', stripe_customer_id: 'cus_1' }, { status: 'cancelled', stripe_customer_id: 'cus_9' }],
+    })).toBeNull();
+  });
+  it('no Stripe id, only leads, no committed orders: not held', () => {
+    expect(customerGate({ customer: { stripe_customer_id: null }, boatsAnyProvider: [boat()], orders: [{ status: 'pending' }] })).toBeNull();
+  });
+});
+
+describe('fillBlanks', () => {
+  it('fills only blank stored values and reports differing non-empty ones', () => {
+    expect(fillBlanks({ name: 'Pat Real', phone: '', birthday: null }, { name: 'Pat X', phone: '510', birthday: '' })).toEqual({
+      patch: { phone: '510' }, conflicts: ['name'],
+    });
+  });
+  it('same value (case / whitespace) is not a conflict', () => {
+    expect(fillBlanks({ name: 'Pat Real ' }, { name: 'pat real' })).toEqual({ patch: {}, conflicts: [] });
   });
 });

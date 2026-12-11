@@ -13,12 +13,21 @@ import {
   chooseExistingBoat,
   customerBoatsInProvider,
   decideIntake,
+  customerGate,
+  emailsMatch,
+  escapeIlikeLiteral,
+  fillBlanks,
   hasEstablishedBoat,
+  markCommittedBoats,
+  ORDER_CHECK_SELECT,
+  type CheckedOrder,
+  type IntakeHold,
   normalizeLeadBoatId,
   planBoatWrite,
   proposedCustomer,
   withIntakeHoldMetadata,
   type MatchableBoat,
+  withProposedCustomer,
 } from '../_shared/boat-match.ts'
 import { normalizeSchedulingRequest } from '../_shared/order-scheduling.ts'
 import {
@@ -175,12 +184,20 @@ function logCheckoutWriteFailure(table: string, ref: string, error: unknown): vo
   )
 }
 
+const UUID_VALUE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function isUuidValue(value: unknown): value is string {
+  return typeof value === 'string' && UUID_VALUE_RE.test(value)
+}
+
 function providerOwnerLookup(supabase: any): ProviderOwnerLookup {
   const uniqueOwner = (rows: Array<{ owner_user_id: string }> | null): string | null =>
     rows?.length === 1 ? rows[0].owner_user_id : null
 
   return {
     async findEligibleOwnerById(id: string): Promise<string | null> {
+      // Never put a non-uuid into the .or() filter string below (the caller
+      // validates too; this keeps the lookup safe on its own).
+      if (!isUuidValue(id)) return null
       const { data, error } = await supabase
         .from('service_providers').select('owner_user_id')
         .or(`owner_user_id.eq.${id},id.eq.${id}`)
@@ -567,9 +584,50 @@ serve(async (req) => {
         byCustomerEmail.push(...(data || []))
       }
     }
-    const customerBoats = customerBoatsInProvider(
+    // A boat with a committed order (confirmed / in progress / completed in Pro,
+    // or a card saved by the webhook) is a paying customer's boat even while its
+    // client_status still says 'pending': never a writable lead.
+    const candidateIds = [...new Set([idBoat?.id, ...byCustomerId.map((b) => b.id), ...byCustomerEmail.map((b) => b.id)]
+      .filter((id): id is string => !!id))]
+    let candidateOrders: CheckedOrder[] = []
+    if (candidateIds.length > 0) {
+      const { data, error } = await supabase.from('service_orders').select(ORDER_CHECK_SELECT)
+        .eq('provider_id', providerOwnerUserId).in('boat_id', candidateIds).limit(1000)
+      if (error) throw error
+      candidateOrders = data || []
+    }
+    if (idBoat) idBoat = markCommittedBoats([idBoat], candidateOrders)[0]
+    const customerBoats = markCommittedBoats(customerBoatsInProvider(
       { byCustomerId, byCustomerEmail }, providerOwnerUserId, formData.customerEmail,
-    )
+    ), candidateOrders)
+
+    // The customers row is keyed by email and has no tenant column: every
+    // provider shares it. If it already belongs to an established customer
+    // ANYWHERE (an established boat with any provider, a committed order, or a
+    // Stripe customer this lead flow did not create), hold (_shared/boat-match.ts
+    // customerGate). These reads are cross-provider on purpose and only decide
+    // the hold; nothing from another provider is returned or written.
+    let customerHoldReason: IntakeHold | null = hasEstablishedBoat(customerBoats) ? 'established_customer' : null
+    if (!customerHoldReason && existingCustomer) {
+      const { data: anyById, error: anyByIdError } = await supabase.from('boats').select(BOAT_MATCH_SELECT)
+        .eq('customer_id', existingCustomer.id).limit(500)
+      if (anyByIdError) throw anyByIdError
+      const { data: anyByEmail, error: anyByEmailError } = await supabase.from('boats').select(BOAT_MATCH_SELECT)
+        .ilike('customer_email', escapeIlikeLiteral(String(formData.customerEmail ?? '').trim())).limit(500)
+      if (anyByEmailError) throw anyByEmailError
+      const { data: customerOrders, error: customerOrdersError } = await supabase.from('service_orders')
+        .select(ORDER_CHECK_SELECT).eq('customer_id', existingCustomer.id).limit(1000)
+      if (customerOrdersError) throw customerOrdersError
+      customerHoldReason = customerGate({
+        customer: existingCustomer,
+        boatsAnyProvider: [
+          ...(anyById || []),
+          ...(anyByEmail || []).filter((b: MatchableBoat) => emailsMatch(b.customer_email, formData.customerEmail)),
+        ],
+        orders: customerOrders || [],
+      })
+    }
+
     const existingBoat = isBoatOrder
       ? chooseExistingBoat({
           idRow: idBoat, customerBoats, boatName: formData.boatName,
@@ -578,7 +636,7 @@ serve(async (req) => {
       : null
     const intake = decideIntake({
       matchedBoat: existingBoat,
-      customerHasEstablishedBoat: hasEstablishedBoat(customerBoats),
+      customerHold: customerHoldReason,
       baseRequiresReview,
     })
     const requiresReview = intake.requiresReview
@@ -586,11 +644,14 @@ serve(async (req) => {
       console.log(`[create-payment-intent] intake held for review: ${intake.hold}${existingBoat ? ` boat=${existingBoat.id}` : ''}`)
     }
 
-    // The customers row: upserted as before on the normal path. On a held order
-    // an existing row is used untouched (no name / phone / birthday overwrite);
-    // only an email with no row yet gets a new one.
+    // The customers row. A new email gets a new row (upsert, as before). An
+    // existing row is never overwritten from this anonymous request: on the
+    // lead path only its BLANK fields are filled; differing values are kept and
+    // recorded on the order as metadata.proposed_customer. A held order does not
+    // touch it at all.
     let customer: any = existingCustomer
-    if (intake.writeCustomerProfile || !existingCustomer) {
+    let customerConflict = false
+    if (!existingCustomer) {
       const { data: upserted, error: customerError } = await supabase
         .from('customers').upsert({
           email: formData.customerEmail, name: formData.customerName,
@@ -598,6 +659,17 @@ serve(async (req) => {
         }, { onConflict: 'email' }).select().single()
       if (customerError) throw customerError
       customer = upserted
+    } else if (intake.writeCustomerProfile) {
+      const { patch, conflicts } = fillBlanks(existingCustomer, {
+        name: formData.customerName, phone: formData.customerPhone, birthday: formData.customerBirthday || null,
+      })
+      customerConflict = conflicts.length > 0
+      if (Object.keys(patch).length > 0) {
+        const { data: filled, error: fillError } = await supabase.from('customers')
+          .update(patch).eq('id', existingCustomer.id).select().single()
+        if (fillError) logCheckoutWriteFailure('customers', `email:${formData.customerEmail}`, fillError)
+        else if (filled) customer = filled
+      }
     }
     if (!customer) throw new Error('Failed to create or retrieve customer')
 
@@ -640,9 +712,16 @@ serve(async (req) => {
         city: formData.billingCity, state: formData.billingState, zip: formData.billingZip || null,
       }
       if (existingAddress) {
-        const { error: addressError } = await supabase.from('addresses')
-          .update(addressData).eq('id', existingAddress.id)
-        if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
+        // Fill blanks only; a different stored address is kept (proposed_customer).
+        const { patch, conflicts } = fillBlanks(existingAddress, {
+          street: addressData.street, city: addressData.city, state: addressData.state, zip: addressData.zip,
+        })
+        if (conflicts.length > 0) customerConflict = true
+        if (Object.keys(patch).length > 0) {
+          const { error: addressError } = await supabase.from('addresses')
+            .update(patch).eq('id', existingAddress.id)
+          if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
+        }
       } else {
         const { error: addressError } = await supabase.from('addresses').insert(addressData)
         if (addressError) logCheckoutWriteFailure('addresses', `email:${formData.customerEmail}`, addressError)
@@ -838,6 +917,9 @@ serve(async (req) => {
     }
     if (isInvoice) {
       orderData.metadata = withInvoiceMetadata(orderData.metadata)
+    }
+    if (!intake.hold && customerConflict) {
+      orderData.metadata = withProposedCustomer(orderData.metadata, proposedCustomer(formData))
     }
     if (intake.hold) {
       // Same key and shape as Pro's hosted intake (metadata.proposed_boat: the

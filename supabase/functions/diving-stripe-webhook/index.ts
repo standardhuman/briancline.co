@@ -9,6 +9,8 @@
 //     and stripe_mandate_id
 //   * backfill the service_orders row with stripe_payment_method_id
 //   * flip customers.auto_charge_enabled true for recurring orders
+//   * promote the order's boat from lead to customer (non-review orders only;
+//     _shared/lead-promotion.ts) so a later anonymous order can't overwrite it
 //   * send customer + admin confirmation emails (atomic claim on confirmation_email_sent_at)
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
@@ -27,6 +29,7 @@ import {
   type FormattedCheckoutQuote,
 } from '../_shared/stored-checkout-quote.ts'
 import { buildPlanCancelUrl } from '../_shared/plan-cancel-token.ts'
+import { promoteLeadBoatForOrder, type PromotionDeps } from '../_shared/lead-promotion.ts'
 import { renderPlanManageBlock } from '../_shared/plan-manage-block.ts'
 import {
   readSchedulingRequest,
@@ -268,6 +271,21 @@ async function handleSetupIntentSucceeded(
     }
   }
 
+  // Lead -> customer: the card is saved, so the order's boat stops being a
+  // writable lead (create-payment-intent only writes leads). Compare-and-set,
+  // so a replay writes nothing. Non-fatal: create-payment-intent also treats a
+  // boat whose order has a saved card as established, so a failure here leaves
+  // the boat protected, only shown as a lead in Pro until scheduled.
+  if (authRow.service_order_id) {
+    try {
+      const promotion = await promoteLeadBoatForOrder(authRow.service_order_id, leadPromotionDeps())
+      console.log(`Lead promotion for order ${authRow.service_order_id}: ${JSON.stringify(promotion)}`)
+    } catch (error) {
+      console.error(`[webhook-write-failed] table=boats ref=order:${authRow.service_order_id} lead promotion failed:`,
+        error instanceof Error ? error.message : error)
+    }
+  }
+
   if (confirmationEmailError) {
     throw confirmationEmailError
   }
@@ -280,6 +298,34 @@ async function handleSetupIntentSucceeded(
   }
 
   console.log(`setup_intent.succeeded handled for ${setupIntent.id}: customer ${authRow.customer_id}, pm ${paymentMethodId} (${card?.brand} ····${card?.last4}), recurring=${authRow.is_recurring}`)
+}
+
+function leadPromotionDeps(): PromotionDeps {
+  return {
+    async loadOrder(orderId) {
+      const { data, error } = await supabase.from('service_orders')
+        .select('id, boat_id, provider_id, service_interval, requires_review, status')
+        .eq('id', orderId).maybeSingle()
+      if (error) throw new Error(`service_orders lookup failed: ${error.message}`)
+      return data ?? null
+    },
+    async loadBoat(boatId, providerId) {
+      const { data, error } = await supabase.from('boats')
+        .select('id, provider_id, client_status, lead_lost_at')
+        .eq('id', boatId).eq('provider_id', providerId).maybeSingle()
+      if (error) throw new Error(`boats lookup failed: ${error.message}`)
+      return data ?? null
+    },
+    async updateBoat(boatId, providerId, fromStatus, patch) {
+      const { data, error } = await supabase.from('boats')
+        .update(patch)
+        .eq('id', boatId).eq('provider_id', providerId).eq('client_status', fromStatus)
+        .select('id')
+      if (error) throw new Error(`boats promotion failed: ${error.message}`)
+      return (data?.length ?? 0) > 0
+    },
+    now: () => new Date().toISOString(),
+  }
 }
 
 async function claimOperatorSms(
