@@ -255,6 +255,8 @@ describe('order tracker', () => {
 
 describe('services singleton with posthog-js mocked', () => {
   it('sends the funnel through posthog-js with only allowlisted props', async () => {
+    // No document here, so the wrapper reports no referrer as PostHog's $direct.
+    const direct = { $referrer: '$direct', $referring_domain: '$direct' };
     lib.analytics.initialize();
     expect(await lib.analytics.whenReady()).toBe(true);
     expect(posthog.init).toHaveBeenCalledTimes(1);
@@ -269,8 +271,8 @@ describe('services singleton with posthog-js mocked', () => {
     order.submitted('invoice');
 
     expect(posthog.capture.mock.calls.map(([event, props]) => [event, props])).toStrictEqual([
-      ['order_started', { service: 'cleaning', frequency: 'monthly', source: 'estimator' }],
-      ['order_submitted', { service: 'cleaning', frequency: 'monthly', payment: 'invoice', result: 'success' }],
+      ['order_started', { service: 'cleaning', frequency: 'monthly', source: 'estimator', ...direct }],
+      ['order_submitted', { service: 'cleaning', frequency: 'monthly', payment: 'invoice', result: 'success', ...direct }],
     ]);
   });
 

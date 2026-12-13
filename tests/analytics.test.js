@@ -19,6 +19,7 @@ import {
   safeCurrentUrl,
   sanitizeAttribution,
   sanitizeProperties,
+  sanitizeReferrerProperties,
 } from '../src/analytics.js';
 
 const captureUuid = '019fdace-7e94-7e7e-a9df-703d923b321a';
@@ -59,7 +60,9 @@ function memoryStorage(initial = {}) {
   };
 }
 
-function setup({ env = { VITE_POSTHOG_KEY: 'phc_test' }, nav = {}, win = {}, location = orderLocation, sdk = createSdk(), storage = memoryStorage() } = {}) {
+const direct = { $referrer: '$direct', $referring_domain: '$direct' };
+
+function setup({ env = { VITE_POSTHOG_KEY: 'phc_test' }, nav = {}, win = {}, location = orderLocation, sdk = createSdk(), storage = memoryStorage(), referrer = '' } = {}) {
   const loadSdk = vi.fn(async () => ({ default: sdk }));
   const analytics = createAnalytics({
     loadSdk,
@@ -68,6 +71,7 @@ function setup({ env = { VITE_POSTHOG_KEY: 'phc_test' }, nav = {}, win = {}, loc
     getNavigator: () => nav,
     getWindow: () => win,
     getStorage: () => storage,
+    getReferrer: () => referrer,
   });
   return { analytics, loadSdk, sdk };
 }
@@ -199,10 +203,10 @@ describe('capture', () => {
     await analytics.whenReady();
 
     expect(sdk.calls.captures.map(({ event, properties }) => ({ event, properties }))).toStrictEqual([
-      { event: 'calculator_started', properties: { service: 'cleaning', $current_url: 'https://briancline.co/hull-cleaning/order' } },
+      { event: 'calculator_started', properties: { service: 'cleaning', $current_url: 'https://briancline.co/hull-cleaning/order', ...direct } },
       {
         event: 'calculator_completed',
-        properties: { service: 'cleaning', frequency: 'monthly', $current_url: 'https://briancline.co/hull-cleaning/order' },
+        properties: { service: 'cleaning', frequency: 'monthly', $current_url: 'https://briancline.co/hull-cleaning/order', ...direct },
       },
     ]);
     for (const { options } of sdk.calls.captures) expect(options.timestamp).toBeInstanceOf(Date);
@@ -210,8 +214,39 @@ describe('capture', () => {
     analytics.capture('order_started', { service: 'cleaning', frequency: 'monthly', source: 'direct' });
     expect(sdk.calls.captures[2]).toStrictEqual({
       event: 'order_started',
-      properties: { service: 'cleaning', frequency: 'monthly', source: 'direct', $current_url: 'https://briancline.co/hull-cleaning/order' },
+      properties: { service: 'cleaning', frequency: 'monthly', source: 'direct', $current_url: 'https://briancline.co/hull-cleaning/order', ...direct },
       options: undefined,
+    });
+  });
+
+  it('adds the referrer as origin + pathname and its hostname, never the query string or hash', async () => {
+    const { analytics, sdk } = setup({ referrer: 'https://news.example.com/boats/42?email=x&customerEmail=ada@example.com#comments' });
+    analytics.initialize();
+    await analytics.whenReady();
+    analytics.capture('$pageview', { surface: 'services', $referrer: 'https://evil.example/?email=x', $referring_domain: 'evil.example' });
+    expect(sdk.calls.captures[0].properties).toStrictEqual({
+      surface: 'services',
+      $current_url: 'https://briancline.co/hull-cleaning/order',
+      $referrer: 'https://news.example.com/boats/42',
+      $referring_domain: 'news.example.com',
+    });
+  });
+
+  it('keeps safe UTM values from call sites and drops ones that fail the safe-label check', async () => {
+    const { analytics, sdk } = setup();
+    analytics.initialize();
+    await analytics.whenReady();
+    analytics.capture('$pageview', {
+      surface: 'landing',
+      ...sanitizeAttribution({ search: '?utm_source=google&utm_medium=cpc&utm_campaign=ada@example.com&utm_content=4155550123&utm_term=hull_cleaning' }),
+    });
+    expect(sdk.calls.captures[0].properties).toStrictEqual({
+      surface: 'landing',
+      utm_source: 'google',
+      utm_medium: 'cpc',
+      utm_term: 'hull_cleaning',
+      $current_url: 'https://briancline.co/hull-cleaning/order',
+      ...direct,
     });
   });
 
@@ -299,6 +334,23 @@ describe('property allowlist', () => {
       .toStrictEqual({});
   });
 
+  it('reduces the referrer to origin + pathname and a hostname, with $direct for none', () => {
+    expect(sanitizeReferrerProperties('https://www.google.com/search?q=ada@example.com&email=x#top')).toStrictEqual({
+      $referrer: 'https://www.google.com/search',
+      $referring_domain: 'www.google.com',
+    });
+    expect(sanitizeReferrerProperties('https://Partner.Example:8443/a/b?email=x')).toStrictEqual({
+      $referrer: 'https://partner.example:8443/a/b',
+      $referring_domain: 'partner.example',
+    });
+    for (const none of ['', '   ', undefined, null, '$direct']) {
+      expect(sanitizeReferrerProperties(none)).toStrictEqual({ $referrer: '$direct', $referring_domain: '$direct' });
+    }
+    for (const bad of ['javascript:alert(1)', 'android-app://com.google.android.gm/', 'not a url', 'ada@example.com']) {
+      expect(sanitizeReferrerProperties(bad)).toStrictEqual({});
+    }
+  });
+
   it('reduces URLs to origin and pathname', () => {
     expect(safeCurrentUrl(orderLocation)).toBe('https://briancline.co/hull-cleaning/order');
     expect(safeCurrentUrl({ origin: 'javascript:', pathname: '/x' })).toBe('');
@@ -326,7 +378,10 @@ describe('before_send', () => {
         source: 'prefill',
         customerEmail: 'ada@example.com',
         $current_url: 'https://briancline.co/hull-cleaning/order?customerEmail=ada@example.com&boatName=Secret#payment',
-        $referrer: 'https://search.example/private?q=ada@example.com',
+        $referrer: 'https://search.example/private?q=ada@example.com&email=x#frag',
+        $referring_domain: 'search.example',
+        utm_source: 'newsletter',
+        utm_campaign: 'ada@example.com',
         $initial_current_url: 'https://briancline.co/hull-cleaning/order?customerPhone=4155550123',
         $session_entry_url: 'https://briancline.co/hull-cleaning/order?customerName=Ada',
         $session_entry_utm_source: 'private',
@@ -365,6 +420,7 @@ describe('before_send', () => {
         service: 'cleaning',
         frequency: 'monthly',
         source: 'prefill',
+        utm_source: 'newsletter',
         token: 'phc_test',
         distinct_id: '019fdace-7e93-7182-bd9a-e046aa0958a3',
         $device_id: '019fdace-7e93-7182-bd9a-e046aa0958a3',
@@ -378,6 +434,8 @@ describe('before_send', () => {
         $browser: 'Mobile Safari',
         $os: 'iOS',
         $device_type: 'Mobile',
+        $referrer: 'https://search.example/private',
+        $referring_domain: 'search.example',
         $current_url: 'https://briancline.co/hull-cleaning/order',
         $pathname: '/hull-cleaning/order',
         $session_entry_url: 'https://briancline.co/hull-cleaning/order',
@@ -407,6 +465,26 @@ describe('before_send', () => {
     });
   });
 
+  it('keeps $direct, and drops a referrer pair that is unsafe or does not match', async () => {
+    const scrub = await beforeSend();
+    const event = (properties) => scrub({ uuid: captureUuid, event: '$pageview', timestamp: captureTimestamp, properties });
+    const kept = (properties) => {
+      const { $referrer, $referring_domain } = event(properties).properties;
+      return { $referrer, $referring_domain };
+    };
+    const none = { $referrer: undefined, $referring_domain: undefined };
+
+    expect(kept({ ...direct })).toStrictEqual(direct);
+    expect(kept({ $referrer: 'https://www.bing.com/search?q=x', $referring_domain: 'WWW.BING.COM' }))
+      .toStrictEqual({ $referrer: 'https://www.bing.com/search', $referring_domain: 'www.bing.com' });
+    expect(kept({ $referrer: 'https://www.bing.com/', $referring_domain: 'evil.example' })).toStrictEqual(none);
+    expect(kept({ $referrer: 'https://www.bing.com/', $referring_domain: 'www.bing.com/path?email=x' })).toStrictEqual(none);
+    expect(kept({ $referrer: '$direct', $referring_domain: 'www.bing.com' })).toStrictEqual(none);
+    expect(kept({ $referrer: 'javascript:alert(1)', $referring_domain: '$direct' })).toStrictEqual(none);
+    expect(kept({ $referrer: 'https://www.bing.com/' })).toStrictEqual(none);
+    expect(kept({ $referring_domain: 'www.bing.com' })).toStrictEqual(none);
+  });
+
   it('drops internal or non-allowlisted SDK events and malformed results', async () => {
     const scrub = await beforeSend();
     const valid = { uuid: captureUuid, timestamp: captureTimestamp, properties: {} };
@@ -428,6 +506,7 @@ describe('before_send', () => {
       getLocation: () => orderLocation,
       getNavigator: () => ({}),
       getWindow: () => ({}),
+      getReferrer: () => 'https://www.google.com/url?q=ada@example.com&email=x#y',
     });
     const captured = [];
     try {
@@ -436,6 +515,7 @@ describe('before_send', () => {
       const unsubscribe = sdk.on('eventCaptured', (result) => captured.push(result));
       expect(analytics.capture('order_submitted', {
         service: 'cleaning', frequency: 'monthly', payment: 'card', result: 'success', customerEmail: 'ada@example.com',
+        utm_source: 'google', utm_medium: 'ada@example.com',
       })).toBe(true);
       unsubscribe();
 
@@ -449,8 +529,13 @@ describe('before_send', () => {
         token: 'phc_test',
         $current_url: 'https://briancline.co/hull-cleaning/order',
         $process_person_profile: false,
+        utm_source: 'google',
+        $referrer: 'https://www.google.com/url',
+        $referring_domain: 'www.google.com',
       });
-      expect(JSON.stringify(captured)).not.toMatch(/ada@example\.com|4155550123|customerEmail/);
+      expect(properties).not.toHaveProperty('utm_medium');
+      expect(properties).not.toHaveProperty('$host');
+      expect(JSON.stringify(captured)).not.toMatch(/ada@example\.com|4155550123|customerEmail|email=x/);
     } finally {
       await sdk.shutdown?.();
     }

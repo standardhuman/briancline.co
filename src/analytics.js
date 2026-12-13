@@ -8,6 +8,8 @@
  *   3. a `before_send` hook that rebuilds each SDK-enriched event from a small
  *      set of validated fields and strips query strings and hashes from URLs
  *      (order links can carry a name, email or phone in the query string).
+ *      The referrer is kept the same way (origin + pathname, plus its
+ *      hostname) so PostHog can attribute channels.
  *
  * Configuration (Vite env, set on the Vercel project):
  *   VITE_POSTHOG_KEY   Required to enable. PostHog project API key. When unset
@@ -211,6 +213,16 @@ function sanitizeSdkProperties(properties, key) {
       sanitized[property] = properties[property];
     }
   }
+  // Channel attribution. capture() sets these from document.referrer; they are
+  // validated again here and kept only as a matching pair. (UTM keys already
+  // went through sanitizeProperties above, as safe labels.)
+  if (typeof properties.$referrer === 'string' && typeof properties.$referring_domain === 'string') {
+    const referrer = sanitizeReferrerProperties(properties.$referrer);
+    const domain = properties.$referring_domain === DIRECT_REFERRER
+      ? DIRECT_REFERRER
+      : referrerHostname(properties.$referring_domain);
+    if (referrer.$referring_domain && referrer.$referring_domain === domain) Object.assign(sanitized, referrer);
+  }
 
   return sanitized;
 }
@@ -242,6 +254,26 @@ function safeAbsoluteUrl(value) {
   } catch {
     return '';
   }
+}
+
+// posthog-js's value for "no referrer". PostHog counts a session as Direct
+// only when $referring_domain is exactly this; a missing one reads "Unknown".
+export const DIRECT_REFERRER = '$direct';
+
+/**
+ * PostHog's $referrer / $referring_domain, reduced: the referrer URL as origin +
+ * pathname only (no query string, no hash) and the bare hostname. No referrer
+ * means $direct. A referrer that is not an http(s) URL is dropped entirely.
+ */
+export function sanitizeReferrerProperties(referrer) {
+  const raw = typeof referrer === 'string' ? referrer.replace(controlCharacters, '').trim() : '';
+  if (!raw || raw === DIRECT_REFERRER) {
+    return { $referrer: DIRECT_REFERRER, $referring_domain: DIRECT_REFERRER };
+  }
+
+  const url = safeAbsoluteUrl(raw);
+  const hostname = url ? referrerHostname(url) : '';
+  return url && hostname ? { $referrer: url, $referring_domain: hostname } : {};
 }
 
 /** UTM parameters (as safe labels) plus the referrer hostname. Nothing else. */
@@ -374,6 +406,9 @@ export function buildPosthogConfig({ apiHost, getCurrentUrl, beforeSend }) {
     disable_conversations: true,
     disable_web_experiments: true,
     disable_external_dependency_loading: true,
+    // Both stay off: they make posthog-js store the raw landing URL in its
+    // cookie. The wrapper sends sanitized UTM params (call sites) and
+    // $referrer / $referring_domain (capture) itself for channel attribution.
     save_campaign_params: false,
     save_referrer: false,
     respect_dnt: true,
@@ -396,6 +431,7 @@ export function createAnalytics({
   getNavigator = () => globalThis.navigator,
   getWindow = () => globalThis.window,
   getStorage = () => globalThis.localStorage,
+  getReferrer = () => globalThis.document?.referrer,
 } = {}) {
   const key = trimmed(env?.VITE_POSTHOG_KEY);
   const apiHost = resolveApiHost(env);
@@ -536,6 +572,16 @@ export function createAnalytics({
       const sanitized = sanitizeProperties(properties);
       const currentUrl = runtimeUrl();
       if (currentUrl) sanitized.$current_url = currentUrl;
+      // Set here rather than with save_referrer: true, which would also make
+      // posthog-js write the raw landing URL (query string included) into its
+      // first-party cookie as $initial_person_info.
+      let referrer = '';
+      try {
+        referrer = getReferrer();
+      } catch {
+        referrer = '';
+      }
+      Object.assign(sanitized, sanitizeReferrerProperties(referrer));
 
       if (state === 'ready') return send(event, sanitized);
       if (queue.length >= MAX_QUEUED_EVENTS) return false;
