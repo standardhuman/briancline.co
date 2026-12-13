@@ -48,22 +48,22 @@ export default function ServiceFooter() {
         </div>
 
         <div className="border-t border-gray-800 mt-12 pt-8 flex flex-col md:flex-row justify-between items-center gap-4">
-          <p className="text-gray-500 text-xs">
+          <p className="text-gray-400 text-xs">
             © {new Date().getFullYear()} Brian Cline. All rights reserved.
           </p>
           <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
             <li>
-              <Link to="/terms" className="text-gray-500 hover:text-gray-300 transition-colors inline-block py-3">
+              <Link to="/terms" className="text-gray-400 hover:text-gray-200 transition-colors inline-block py-3">
                 Terms of Service
               </Link>
             </li>
             <li>
-              <Link to="/recurring-authorization" className="text-gray-500 hover:text-gray-300 transition-colors inline-block py-3">
+              <Link to="/recurring-authorization" className="text-gray-400 hover:text-gray-200 transition-colors inline-block py-3">
                 Recurring Authorization
               </Link>
             </li>
           </ul>
-          <p className="text-gray-500 text-xs">
+          <p className="text-gray-400 text-xs">
             Former Ferry Captain · US Sailing Cruising Instructor
           </p>
         </div>
