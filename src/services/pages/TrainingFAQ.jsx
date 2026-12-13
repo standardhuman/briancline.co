@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "../components/ui/accordion";
 import PageCTA from "../components/PageCTA";
 import PageMeta from "../components/PageMeta";
-import JsonLd from "../components/JsonLd";
 
 const faqs = [
   {
@@ -82,15 +81,6 @@ export default function TrainingFAQ() {
         title="Sailing Lessons FAQ – Rates & Policies | Brian Cline"
         description="Rates, prepaid hours, cancellation policy, and insurance requirements for private sailing lessons on San Francisco Bay with Brian Cline."
       />
-      <JsonLd data={{
-        "@context": "https://schema.org",
-        "@type": "FAQPage",
-        "mainEntity": faqs.map(({ q, a }) => ({
-          "@type": "Question",
-          "name": q,
-          "acceptedAnswer": { "@type": "Answer", "text": a },
-        })),
-      }} />
       <section className="py-16 md:py-24">
         <div className="max-w-3xl mx-auto px-6">
           <div className="mb-4">
