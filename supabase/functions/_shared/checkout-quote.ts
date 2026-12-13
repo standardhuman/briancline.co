@@ -75,8 +75,47 @@ function configured(config: PricingConfig, key: string): number {
 
 function dollarsToCents(amount: number): number | null {
   if (!Number.isFinite(amount) || amount <= 0) return null
-  return Math.round(amount) * 100
+  return Math.round(amount * 100)
 }
+
+// ── Pricing AS BILLED ──
+// The same composition SailorSkills Pro bills (lib/hull-price.ts
+// calculateHullTotal, lib/billing.ts calculateServiceBill; Pro W1-39, commit
+// 409f86a97). MUST stay identical to src/services/lib/diving-calculator.js
+// (priceAsBilled): tests/checkout-quote-server.test.ts pins the two together.
+//   - ONE boat-type surcharge: powerboat wins, else a multihull hull type
+//     (a sail multihull only from MULTIHULL_BY_HULL_TYPE_FROM).
+//   - Boat-type and extra-propeller surcharges are percentages of the base.
+//   - Growth is a percentage of base + those surcharges.
+//   - The hull total rounds to the cent; the running-gear reduction is its own
+//     cent-rounded amount; anode labor is added at full price; the minimum
+//     floors that service fee.
+export const MULTIHULL_BY_HULL_TYPE_FROM = '2027-01-01'
+
+// The business calendar the bill uses (Pro lib/dates.ts OPERATOR_TIME_ZONE).
+export function billingTodayYmd(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+}
+
+function pricesByHullType(ymd: string): boolean {
+  const d = typeof ymd === 'string' ? ymd.slice(0, 10) : ''
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= MULTIHULL_BY_HULL_TYPE_FROM
+}
+
+function typeSurchargePct(boatType: string, hullType: string, ymd: string): number {
+  if (boatType === 'powerboat') return 0.25
+  if (boatType !== 'sailboat' || !pricesByHullType(ymd)) return 0
+  if (hullType === 'catamaran') return 0.25
+  if (hullType === 'trimaran') return 0.5
+  return 0
+}
+
+const roundCents = (n: number): number => Math.round(n * 100) / 100
 
 function positiveInteger(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) return null
@@ -149,7 +188,11 @@ function exact(amount: number): CheckoutQuote | null {
   return amountCents == null ? null : { mode: 'exact', amountCents }
 }
 
-export function calculateCanonicalQuote(formData: any, config: PricingConfig = {}): CheckoutQuote | null {
+export function calculateCanonicalQuote(
+  formData: any,
+  config: PricingConfig = {},
+  pricedForYmd: string = billingTodayYmd(),
+): CheckoutQuote | null {
   const service = formData?.service
   const details = formData?.serviceDetails ?? {}
   const minimum = configured(config, 'minimum_service_charge')
@@ -194,25 +237,29 @@ export function calculateCanonicalQuote(formData: any, config: PricingConfig = {
     : SHIPPED_STANDALONE_RATES.underwaterInspection
 
   const base = boatLength * rate
-  let fixed = base
-  if (details.boatType === 'powerboat') fixed += base * 0.25
-  if (details.hullType === 'catamaran') fixed += base * 0.25
-  if (details.hullType === 'trimaran') fixed += base * 0.5
+  const typeAmount = base * typeSurchargePct(details.boatType, details.hullType, pricedForYmd)
 
-  if (!isCleaning) return exact(Math.max(minimum, fixed))
+  if (!isCleaning) return exact(Math.max(minimum, roundCents(base + typeAmount)))
 
   const propellers = parseInteger(details.propellerCount ?? 1, 1, 8)
   const anodes = parseInteger(details.anodeCount ?? 0, 0, 100)
   if (propellers == null || anodes == null) return null
-  fixed += base * Math.max(0, propellers - 1) * 0.1
+  const extraProps = Math.max(0, propellers - 1)
+  const propAmount = extraProps > 0 ? base * 0.1 * extraProps : 0
+  const beforeGrowth = base + typeAmount + propAmount
 
   // Anode installation is billed at full price on top of the (possibly
-  // discounted) hull portion, but still counts toward the minimum charge —
-  // the same composition 'Cleaning & Anodes' uses, where `fixed` carried the
-  // anode fees into the Math.max below.
+  // discounted) hull portion, and counts toward the minimum charge: the bill's
+  // order is hull, running-gear reduction, anode labor, then the floor.
   const anodeFees = anodes * configured(config, 'anode_installation_rate')
-  const discount = isRunningGear ? RUNNING_GEAR_MULTIPLIER : 1
-  const compose = (growth: number) => discount * (fixed + base * growth) + anodeFees
+  const compose = (growth: number) => {
+    const hullTotal = roundCents(beforeGrowth + beforeGrowth * growth)
+    const reductionCents = isRunningGear
+      ? Math.round(hullTotal * 100 * (1 - RUNNING_GEAR_MULTIPLIER))
+      : 0
+    const serviceFee = hullTotal - reductionCents / 100 + anodeFees
+    return serviceFee < minimum ? minimum : roundCents(serviceFee)
+  }
 
   const paintAge = typeof details.paintAge === 'string' ? details.paintAge : ''
   const lastCleaned = typeof details.lastCleaned === 'string' ? details.lastCleaned : ''
@@ -223,13 +270,13 @@ export function calculateCanonicalQuote(formData: any, config: PricingConfig = {
   if (cleanedKnown && !LAST_CLEANED.includes(lastCleaned as typeof LAST_CLEANED[number])) return null
 
   if (!paintKnown || !cleanedKnown) {
-    const minCents = dollarsToCents(Math.max(minimum, compose(0)))
-    const maxCents = dollarsToCents(Math.max(minimum, compose(2)))
+    const minCents = dollarsToCents(compose(0))
+    const maxCents = dollarsToCents(compose(2))
     if (minCents == null || maxCents == null) return null
     if (minCents === maxCents) return { mode: 'exact', amountCents: minCents }
     return { mode: 'range', minCents, maxCents }
   }
 
   const growth = foulingSurcharge(paintAge, lastCleaned)
-  return growth == null ? null : exact(Math.max(minimum, compose(growth)))
+  return growth == null ? null : exact(compose(growth))
 }

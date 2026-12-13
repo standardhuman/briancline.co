@@ -2,8 +2,19 @@
  * Comprehensive unit tests for the hull cleaning calculator.
  * Tests every configuration combination to ensure correct pricing.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { calculateEstimate, lookupFouling, RATES, SERVICES, SERVICE_VISIBILITY } from '../src/services/lib/diving-calculator.js';
+
+// The bill prices a sail multihull by hull type only from 2027-01-01 (Pro
+// MULTIHULL_BY_HULL_TYPE_FROM). Tests that are not about that date run on a
+// date after it; tests/calculator-matches-bill.test.js covers both sides.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-01-15T20:00:00Z'));
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 // ── Itemization invariant ──
 //
@@ -478,7 +489,7 @@ describe('Cleaning - Hull Type Surcharges', () => {
 });
 
 describe('Cleaning - Combined Surcharges', () => {
-  it('powerboat + catamaran should stack surcharges', () => {
+  it('powerboat + catamaran pays the powerboat surcharge once (the bill charges one boat-type surcharge)', () => {
     const base = 4.50 * 40;
     const est = calculateEstimate({
       serviceKey: 'cleaning',
@@ -491,11 +502,11 @@ describe('Cleaning - Combined Surcharges', () => {
       lastCleaned: '<2',
       anodeCount: 0,
     });
-    // 25% powerboat + 25% catamaran = 50% total surcharge
-    expect(est.total).toBeCloseTo(base * 1.50);
+    // One surcharge per boat: the powerboat +25%. The hull type adds nothing on top.
+    expect(est.total).toBeCloseTo(base * 1.25);
   });
 
-  it('powerboat + trimaran should stack surcharges', () => {
+  it('powerboat + trimaran pays the powerboat surcharge once (the bill charges one boat-type surcharge)', () => {
     const base = 4.50 * 40;
     const est = calculateEstimate({
       serviceKey: 'cleaning',
@@ -508,8 +519,8 @@ describe('Cleaning - Combined Surcharges', () => {
       lastCleaned: '<2',
       anodeCount: 0,
     });
-    // 25% powerboat + 50% trimaran = 75% total surcharge
-    expect(est.total).toBeCloseTo(base * 1.75);
+    // One surcharge per boat: the powerboat +25%. The hull type adds nothing on top.
+    expect(est.total).toBeCloseTo(base * 1.25);
   });
 });
 
@@ -813,13 +824,14 @@ describe('Full Configuration Matrix', () => {
           failures.push(`[${tc.length}ft ${tc.bt} ${tc.ht} ${tc.freq}] Missing powerboat surcharge`);
         }
       }
-      if (tc.ht === 'catamaran') {
+      // One boat-type surcharge per boat: a powerboat's hull type adds nothing.
+      if (tc.bt === 'sailboat' && tc.ht === 'catamaran') {
         const hasCatSurcharge = est.items.some(i => i.label.includes('Catamaran'));
         if (!hasCatSurcharge) {
           failures.push(`[${tc.length}ft ${tc.bt} ${tc.ht} ${tc.freq}] Missing catamaran surcharge`);
         }
       }
-      if (tc.ht === 'trimaran') {
+      if (tc.bt === 'sailboat' && tc.ht === 'trimaran') {
         const hasTriSurcharge = est.items.some(i => i.label.includes('Trimaran'));
         if (!hasTriSurcharge) {
           failures.push(`[${tc.length}ft ${tc.bt} ${tc.ht} ${tc.freq}] Missing trimaran surcharge`);
