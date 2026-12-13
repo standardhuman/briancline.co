@@ -596,7 +596,7 @@ export default function Detailing() {
     <div>
       <PageMeta
         title="Boat Detailing – San Francisco Bay Area | Brian Cline"
-        description="Boat detailing on San Francisco Bay: wash, wax, polish, metal polishing, teak care and gelcoat restoration. Berkeley, Emeryville, Richmond and Oakland marinas."
+        description="Professional boat detailing on San Francisco Bay. Wash, wax, polish, metal polishing, teak care, and gelcoat restoration. Serving Berkeley, Emeryville, Richmond, and Oakland marinas. Instant estimates."
       />
       <JsonLd data={{
         "@context": "https://schema.org",

@@ -46,8 +46,8 @@ export default function Training() {
   return (
     <div>
       <PageMeta
-        title="Private Sailing Lessons on Your Boat, SF Bay | Brian Cline"
-        description="One-on-one sailing lessons on your own boat on San Francisco Bay, from a US Sailing Cruising Instructor and former ferry captain. Free first consultation."
+        title="Sailing Lessons on San Francisco Bay | Brian Cline"
+        description="Learn to sail on San Francisco Bay directly with a US Sailing Cruising Instructor and former high-speed ferry captain. Private and small-group sailing lessons from basic keelboat to offshore passage making. Nearly 20 years of teaching experience."
       />
       <JsonLd data={{
         "@context": "https://schema.org",

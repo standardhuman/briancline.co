@@ -10,7 +10,7 @@ export default function Terms() {
     <div className="min-h-screen bg-white">
       <PageMeta
         title="Terms of Service | Brian Cline Diving & Hull Cleaning"
-        description="Terms of Service for Brian Cline Diving & Hull Cleaning (Sailor Skills, LLC): pricing and estimates, payment, cancellation, liability, and disputes."
+        description="Terms of Service for Brian Cline Diving & Hull Cleaning (Sailor Skills, LLC). Services, pricing and estimates, payment, cancellation, liability, and disputes."
       />
       <div className="max-w-3xl mx-auto px-6 py-12">
         <p className="text-sm text-gray-500">
