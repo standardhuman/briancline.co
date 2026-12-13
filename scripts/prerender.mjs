@@ -129,7 +129,9 @@ async function prerender() {
       // Wait for React content to appear
       await page.waitForSelector('nav', { timeout: 10000 }).catch(() => {});
 
-      const html = await page.content();
+      // services.html carries a <noscript> crawler fallback with its own <h1>;
+      // the rendered page already has the real content, so drop the duplicate.
+      const html = (await page.content()).replace(/<noscript>[\s\S]*?<\/noscript>/i, '');
 
       // Write to dist/[route]/index.html (for clean URLs)
       const outDir = resolve(DIST, route.slice(1));

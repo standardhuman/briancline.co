@@ -60,8 +60,9 @@ const localBusinessSchema = {
   "@id": "https://briancline.co/#vessel-management",
   "name": "Brian Cline Vessel Management",
   "url": "https://briancline.co/marine",
+  "email": "brian@briancline.co",
   "description":
-    "Vessel management on San Francisco Bay — hull cleaning, boat detailing, sailing lessons, and vessel deliveries, directed to a professional captain's standard of care. Serving Berkeley Marina, Oakland, Alameda, Emeryville, Richmond, Sausalito, and San Francisco marinas.",
+    "Vessel management on San Francisco Bay — hull cleaning, boat detailing, sailing lessons, and vessel deliveries, directed to a professional captain's standard of care. Hull cleaning at Berkeley Marina; boat detailing at Berkeley, Emeryville, Richmond, and Oakland marinas.",
   "founder": {
     "@type": "Person",
     "@id": "https://briancline.co/#brian-cline",
@@ -70,11 +71,8 @@ const localBusinessSchema = {
   "areaServed": [
     { "@type": "City", "name": "Berkeley", "containedInPlace": { "@type": "State", "name": "California" } },
     { "@type": "City", "name": "Oakland" },
-    { "@type": "City", "name": "Alameda" },
     { "@type": "City", "name": "Emeryville" },
     { "@type": "City", "name": "Richmond" },
-    { "@type": "City", "name": "San Francisco" },
-    { "@type": "City", "name": "Sausalito" },
   ],
   "geo": { "@type": "GeoCoordinates", "latitude": "37.8694", "longitude": "-122.3153" },
   "address": {
@@ -170,7 +168,7 @@ export default function Marine() {
     <div style={{ fontFamily: c.sans, background: c.paper, color: c.text }}>
       <PageMeta
         title="Vessel Management on San Francisco Bay | Brian Cline"
-        description="Hull cleaning, boat detailing, sailing lessons, and vessel deliveries on San Francisco Bay — directed to a professional captain's standard of care. Former high-speed ferry captain, US Sailing Cruising Instructor, nearly 20 years on the water."
+        description="Hull cleaning, boat detailing, sailing lessons and vessel deliveries on San Francisco Bay from a former ferry captain and US Sailing Cruising Instructor."
       />
       <JsonLd data={localBusinessSchema} />
       <style>{scopedCss}</style>
