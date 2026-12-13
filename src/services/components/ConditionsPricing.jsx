@@ -58,7 +58,7 @@ export default function ConditionsPricing({ range, className }) {
                     </span>
                   )}
                   {row.surcharge > 0 && (
-                    <span className="text-xs text-gray-400 whitespace-nowrap">
+                    <span className="text-xs text-gray-500 whitespace-nowrap">
                       +{(row.surcharge * 100).toFixed(0)}%
                     </span>
                   )}

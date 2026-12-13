@@ -1,5 +1,11 @@
 {
   "cleanUrls": true,
+  "headers": [
+    {
+      "source": "/hull-cleaning/order",
+      "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }]
+    }
+  ],
   "redirects": [
     {
       "source": "/((?!api/).*)",

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SHIPPED_STANDALONE_RATES,
   calculateCanonicalQuote,
@@ -38,15 +38,17 @@ const AVAJOGO = {
 };
 
 describe('calculateCanonicalQuote', () => {
-  it('recomputes Avajogo unknown conditions as the literal $150-$366 range', () => {
+  it('recomputes Avajogo unknown conditions as the literal $150-$421.88 range', () => {
+    // 25 ft powerboat at $4.50: base 112.50 + 25% = 140.625; the bill grows THAT.
+    // Light: 140.63 floors at the $150 minimum. Severe-Maximum (200%): 421.875 -> $421.88.
     expect(calculateCanonicalQuote(AVAJOGO, PRICING)).toEqual({
       mode: 'range',
       minCents: 15000,
-      maxCents: 36600,
+      maxCents: 42188,
     });
   });
 
-  it('recomputes Avajogo four-year paint and 9-12 months as an exact $366', () => {
+  it('recomputes Avajogo four-year paint and 9-12 months as an exact $421.88', () => {
     expect(calculateCanonicalQuote({
       ...AVAJOGO,
       serviceDetails: {
@@ -54,7 +56,7 @@ describe('calculateCanonicalQuote', () => {
         paintAge: '2+yr',
         lastCleaned: '9-12',
       },
-    }, PRICING)).toEqual({ mode: 'exact', amountCents: 36600 });
+    }, PRICING)).toEqual({ mode: 'exact', amountCents: 42188 });
   });
 
   it('rejects invalid pricing inputs instead of falling back to a severe quote', () => {
@@ -92,7 +94,7 @@ describe('calculateCanonicalQuote', () => {
         boatType: 'powerboat',
         hullType: 'monohull',
       },
-    }, PRICING)).toEqual({ mode: 'exact', amountCents: 24900 });
+    }, PRICING)).toEqual({ mode: 'exact', amountCents: 24938 });
   });
 });
 
@@ -119,10 +121,10 @@ describe('running gear and anodes', () => {
   };
 
   it('bills 70% of the comparable full-clean hull charge on a known-condition boat', () => {
-    // Minimal growth (0%): 0.70 × 324 = 226.80 → $227.
+    // Minimal growth (0%): the 324.00 hull less a 97.20 reduction = $226.80, to the cent.
     expect(calculateCanonicalQuote(POWERBOAT_40, PRICING)).toEqual({
       mode: 'exact',
-      amountCents: 22700,
+      amountCents: 22680,
     });
     // The same boat as a full clean is the undiscounted $324.
     expect(calculateCanonicalQuote({ ...POWERBOAT_40, service: 'Cleaning & Anodes' }, PRICING))
@@ -130,20 +132,22 @@ describe('running gear and anodes', () => {
   });
 
   it('applies the growth surcharge before the reduction', () => {
-    // 2+yr paint × 9-12 months = SEV = 200% of base: 0.70 × (324 + 480) = 562.80 → $563.
+    // 2+yr paint × 9-12 months = SEV = 200%, charged on the 324 hull portion
+    // (base + powerboat + prop), as the bill does: 972.00, less a 291.60
+    // reduction = $680.40.
     expect(calculateCanonicalQuote({
       ...POWERBOAT_40,
       serviceDetails: { ...POWERBOAT_40.serviceDetails, paintAge: '2+yr', lastCleaned: '9-12' },
-    }, PRICING)).toEqual({ mode: 'exact', amountCents: 56300 });
+    }, PRICING)).toEqual({ mode: 'exact', amountCents: 68040 });
   });
 
   it('adds anode installation at full price, after the 30% reduction', () => {
-    // 0.70 × 324 = 226.80, + 4 × $15 = 60 → 286.80 → $287. Discounting the anode
-    // fees too would give $269, and folding them in before the multiplier $269.
+    // 226.80 + 4 × $15 = 60 → $286.80. Discounting the anode fees too would
+    // give $268.80.
     expect(calculateCanonicalQuote({
       ...POWERBOAT_40,
       serviceDetails: { ...POWERBOAT_40.serviceDetails, anodeCount: '4' },
-    }, PRICING)).toEqual({ mode: 'exact', amountCents: 28700 });
+    }, PRICING)).toEqual({ mode: 'exact', amountCents: 28680 });
   });
 
   it('counts anode fees toward the minimum charge, as cleaning does', () => {
@@ -163,22 +167,22 @@ describe('running gear and anodes', () => {
   });
 
   it('charges the recurring rate for recurring cadences and the one-time rate otherwise', () => {
-    // base 40 × 4.50 = 180; fixed = 180 + 45 + 18 = 243; 0.70 × 243 = 170.10 → $170.
+    // base 40 × 4.50 = 180; hull = 180 + 45 + 18 = 243; less 72.90 = $170.10.
     expect(calculateCanonicalQuote({
       ...POWERBOAT_40,
       serviceInterval: 'bimonthly',
       serviceDetails: { ...POWERBOAT_40.serviceDetails, frequency: 'bimonthly' },
-    }, PRICING)).toEqual({ mode: 'exact', amountCents: 17000 });
-    expect(calculateCanonicalQuote(POWERBOAT_40, PRICING)).toEqual({ mode: 'exact', amountCents: 22700 });
+    }, PRICING)).toEqual({ mode: 'exact', amountCents: 17010 });
+    expect(calculateCanonicalQuote(POWERBOAT_40, PRICING)).toEqual({ mode: 'exact', amountCents: 22680 });
   });
 
   it('range-quotes unknown conditions with the reduction on both ends', () => {
-    // min: 0.70 × 324 = 226.80 → $227.
-    // max: 0.70 × (324 + 240 × 2) = 0.70 × 804 = 562.80 → $563.
+    // min: 324 less 97.20 = $226.80.
+    // max: 324 × 3 = 972.00, less 291.60 = $680.40.
     expect(calculateCanonicalQuote({
       ...POWERBOAT_40,
       serviceDetails: { ...POWERBOAT_40.serviceDetails, paintAge: '', lastCleaned: '' },
-    }, PRICING)).toEqual({ mode: 'range', minCents: 22700, maxCents: 56300 });
+    }, PRICING)).toEqual({ mode: 'range', minCents: 22680, maxCents: 68040 });
   });
 
   it('rejects the same malformed inputs cleaning rejects', () => {
@@ -211,9 +215,9 @@ describe('submitted quote validation', () => {
 
   it('requires an exact match rather than accepting a value inside an envelope', () => {
     const canonical = calculateCanonicalQuote(AVAJOGO, PRICING);
-    expect(quotesEqual(canonical, { mode: 'range', minCents: 15000, maxCents: 36600 })).toBe(true);
-    expect(quotesEqual(canonical, { mode: 'range', minCents: 15000, maxCents: 36500 })).toBe(false);
-    expect(quotesEqual(canonical, { mode: 'exact', amountCents: 36600 })).toBe(false);
+    expect(quotesEqual(canonical, { mode: 'range', minCents: 15000, maxCents: 42188 })).toBe(true);
+    expect(quotesEqual(canonical, { mode: 'range', minCents: 15000, maxCents: 42187 })).toBe(false);
+    expect(quotesEqual(canonical, { mode: 'exact', amountCents: 42188 })).toBe(false);
   });
 });
 
@@ -226,9 +230,22 @@ describe('browser/server cleaning parity', () => {
     { serviceKey: 'running_gear', service: 'Running Gear & Anodes' },
   ];
 
-  it.each(CLEANING_FAMILY)(
-    'matches every representative hull, cadence, condition, propeller, and anode combination for $service',
-    ({ serviceKey, service }) => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Both sides of 2027-01-01: a sail multihull is surcharged only from then (the bill's rule).
+  const PRICE_DATES = [
+    { when: 'before 2027-01-01', at: '2026-12-31T17:00:00Z' },
+    { when: 'from 2027-01-01', at: '2027-01-01T20:00:00Z' },
+  ];
+  const SWEEP = CLEANING_FAMILY.flatMap((f) => PRICE_DATES.map((d) => ({ ...f, ...d })));
+
+  it.each(SWEEP)(
+    'matches every representative hull, cadence, condition, propeller, and anode combination for $service $when',
+    ({ serviceKey, service, at }) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(at));
       const paintAges = ['', '<6mo', '6-12mo', '1-1.5yr', '1.5-2yr', '2+yr'];
       const cleaningAges = ['', '<2', '2-4', '5-6', '7-8', '9-12', '13-24', '24+'];
 

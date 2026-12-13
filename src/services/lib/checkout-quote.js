@@ -6,7 +6,7 @@ import {
 
 function dollarsToCents(amount) {
   if (!Number.isFinite(amount) || amount <= 0) return null;
-  return Math.round(amount) * 100;
+  return Math.round(amount * 100);
 }
 
 /**

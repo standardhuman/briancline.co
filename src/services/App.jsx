@@ -1,19 +1,19 @@
-import React, { useEffect, useRef } from "react";
+import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { sanitizeAttribution } from "../analytics.js";
 import { track } from "./lib/analytics";
 import ServiceLayout from "./components/ServiceLayout";
 import ScrollToTop from "./components/ScrollToTop";
-import Marine from "./pages/Marine";
-import Diving from "./pages/Diving";
-import HullCleaningCost from "./pages/HullCleaningCost";
-import DivingOrder from "./pages/DivingOrder";
-import Training from "./pages/Training";
-import TrainingFAQ from "./pages/TrainingFAQ";
-import Deliveries from "./pages/Deliveries";
-import Detailing from "./pages/Detailing";
-import Terms from "./pages/Terms";
-import RecurringAuthorization from "./pages/RecurringAuthorization";
+const Marine = lazy(() => import("./pages/Marine"));
+const Diving = lazy(() => import("./pages/Diving"));
+const HullCleaningCost = lazy(() => import("./pages/HullCleaningCost"));
+const DivingOrder = lazy(() => import("./pages/DivingOrder"));
+const Training = lazy(() => import("./pages/Training"));
+const TrainingFAQ = lazy(() => import("./pages/TrainingFAQ"));
+const Deliveries = lazy(() => import("./pages/Deliveries"));
+const Detailing = lazy(() => import("./pages/Detailing"));
+const Terms = lazy(() => import("./pages/Terms"));
+const RecurringAuthorization = lazy(() => import("./pages/RecurringAuthorization"));
 
 // Manual $pageview on every SPA route change (PostHog's automatic pageview only
 // sees hard loads). Only allowlisted UTM params are kept from the query string;
@@ -39,6 +39,7 @@ export default function App() {
     <BrowserRouter>
       <ServicesAnalyticsTracker />
       <ScrollToTop />
+      <Suspense fallback={null}>
       <Routes>
         <Route element={<ServiceLayout />}>
           {/* Marine landing page */}
@@ -80,6 +81,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/marine" replace />} />
         </Route>
       </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }
