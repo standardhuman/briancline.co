@@ -20,26 +20,26 @@ export default function ServiceFooter() {
           {/* Services */}
           <div>
             <h3 className="font-semibold text-sm uppercase tracking-wider text-gray-400 mb-4">Services</h3>
-            <ul className="space-y-2.5">
-              <li><Link to="/hull-cleaning" className="text-gray-300 hover:text-white text-sm transition-colors">Hull Cleaning</Link></li>
-              <li><Link to="/boat-detailing" className="text-gray-300 hover:text-white text-sm transition-colors">Boat Detailing</Link></li>
-              <li><Link to="/sailing-lessons" className="text-gray-300 hover:text-white text-sm transition-colors">Sailing Lessons</Link></li>
-              <li><Link to="/deliveries" className="text-gray-300 hover:text-white text-sm transition-colors">Vessel Deliveries</Link></li>
+            <ul className="space-y-0">
+              <li><Link to="/hull-cleaning" className="text-gray-300 hover:text-white text-sm transition-colors inline-block py-2">Hull Cleaning</Link></li>
+              <li><Link to="/boat-detailing" className="text-gray-300 hover:text-white text-sm transition-colors inline-block py-2">Boat Detailing</Link></li>
+              <li><Link to="/sailing-lessons" className="text-gray-300 hover:text-white text-sm transition-colors inline-block py-2">Sailing Lessons</Link></li>
+              <li><Link to="/deliveries" className="text-gray-300 hover:text-white text-sm transition-colors inline-block py-2">Vessel Deliveries</Link></li>
             </ul>
           </div>
 
           {/* Contact */}
           <div>
             <h3 className="font-semibold text-sm uppercase tracking-wider text-gray-400 mb-4">Get in Touch</h3>
-            <ul className="space-y-2.5">
+            <ul className="space-y-0">
               <li>
-                <a href="mailto:brian@briancline.co" className="text-gray-300 hover:text-white text-sm transition-colors">
+                <a href="mailto:brian@briancline.co" className="text-gray-300 hover:text-white text-sm transition-colors inline-block py-2">
                   brian@briancline.co
                 </a>
               </li>
 
               <li>
-                <a href="/" className="text-gray-300 hover:text-white text-sm transition-colors">
+                <a href="/" className="text-gray-300 hover:text-white text-sm transition-colors inline-block py-2">
                   briancline.co
                 </a>
               </li>
@@ -53,12 +53,12 @@ export default function ServiceFooter() {
           </p>
           <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
             <li>
-              <Link to="/terms" className="text-gray-500 hover:text-gray-300 transition-colors">
+              <Link to="/terms" className="text-gray-500 hover:text-gray-300 transition-colors inline-block py-2">
                 Terms of Service
               </Link>
             </li>
             <li>
-              <Link to="/recurring-authorization" className="text-gray-500 hover:text-gray-300 transition-colors">
+              <Link to="/recurring-authorization" className="text-gray-500 hover:text-gray-300 transition-colors inline-block py-2">
                 Recurring Authorization
               </Link>
             </li>
