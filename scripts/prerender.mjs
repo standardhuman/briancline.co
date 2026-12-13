@@ -150,7 +150,6 @@ async function prerender() {
   // Verify output: every route must have produced a file with a route-specific
   // <title>. The generic services.html title means React never rendered.
   const GENERIC_TITLE = 'Marine Services | Brian Cline';
-  const DESCRIPTION_LIMIT_ROUTES = new Set(['/hull-cleaning', '/hull-cleaning/cost']);
   for (const route of ROUTES) {
     const file = resolve(DIST, route.slice(1), 'index.html');
     if (!existsSync(file)) {
@@ -162,13 +161,18 @@ async function prerender() {
     if (canonicals.length !== 1 || canonicals[0] !== `https://briancline.co${route}`) {
       failures.push(`${route} — canonical ${JSON.stringify(canonicals)} does not point at itself`);
     }
-    // Bing Webmaster Tools flags meta descriptions over 160 characters. Enforced
-    // on the hull-cleaning pages (other routes are not yet within the limit).
-    if (DESCRIPTION_LIMIT_ROUTES.has(route)) {
+    // Bing Webmaster Tools flags meta descriptions over 160 characters.
+    {
       const description = (html.match(/<meta name="description" content="([^"]*)"/i) || [])[1] || '';
       const length = description.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").length;
       if (!description || length > 160) {
         failures.push(`${route} — meta description is ${length} characters (limit 160)`);
+      }
+    }
+    // Every JSON-LD block must parse; a broken block is silently ignored by search engines.
+    for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)) {
+      try { JSON.parse(m[1]); } catch (err) {
+        failures.push(`${route} — JSON-LD block does not parse: ${err.message}`);
       }
     }
     if (/posthog/i.test(html)) {

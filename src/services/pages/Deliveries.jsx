@@ -159,7 +159,9 @@ export default function Deliveries() {
     <div>
       <PageMeta
         title="Vessel Deliveries – West Coast & Beyond | Brian Cline"
-        description="Professional vessel delivery along the West Coast and beyond. Former high-speed ferry captain with extensive coastal and offshore passage experience. Free consultation."
+        // Kept at 160 characters or fewer (Bing flags longer descriptions).
+        description="Vessel delivery along the West Coast and beyond by a former high-speed ferry captain. Coastal and offshore passages from San Francisco Bay. Free consultation."
+        canonical="/deliveries"
       />
       <JsonLd data={{
         "@context": "https://schema.org",

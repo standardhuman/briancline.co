@@ -170,7 +170,9 @@ export default function Marine() {
     <div style={{ fontFamily: c.sans, background: c.paper, color: c.text }}>
       <PageMeta
         title="Vessel Management on San Francisco Bay | Brian Cline"
-        description="Hull cleaning, boat detailing, sailing lessons, and vessel deliveries on San Francisco Bay — directed to a professional captain's standard of care. Former high-speed ferry captain, US Sailing Cruising Instructor, nearly 20 years on the water."
+        // Kept at 160 characters or fewer (Bing flags longer descriptions).
+        description="Hull cleaning, boat detailing, sailing lessons and vessel deliveries on San Francisco Bay, from a former high-speed ferry captain and US Sailing instructor."
+        canonical="/marine"
       />
       <JsonLd data={localBusinessSchema} />
       <style>{scopedCss}</style>
