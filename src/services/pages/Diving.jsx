@@ -397,7 +397,7 @@ export default function Diving() {
   return (
     <div>
       <PageMeta
-        title={`Hull Cleaning at Berkeley Marina: $${RATES.recurring.toFixed(2)}/ft | Brian Cline Diving and Hull Cleaning`}
+        title={`Hull Cleaning at Berkeley Marina: $${RATES.recurring.toFixed(2)}/ft | Brian Cline`}
         // Kept at 160 characters or fewer (Bing flags longer descriptions).
         description={`$${RATES.recurring.toFixed(2)}/ft recurring, $${RATES.onetime.toFixed(2)}/ft one-time, $${RATES.minimum} minimum: underwater hull cleaning at Berkeley Marina, CA. Instant estimate and before/after video.`}
         canonical="/hull-cleaning"
