@@ -159,6 +159,94 @@ export const LAST_CLEANED_OPTIONS = [
   { value: "24+", label: "2+ years" },
 ];
 
+// ── Pricing AS BILLED ──
+// The hull math below is SailorSkills Pro's own bill, ported from
+// lib/hull-price.ts calculateHullTotal and lib/billing.ts calculateServiceBill
+// (the "quotes match the bill" change, Pro W1-39, commit 409f86a97). A quote
+// here must equal what the visit would bill, so:
+//   1. ONE boat-type surcharge per boat, never two. Powerboat wins, otherwise
+//      a multihull hull type. A power catamaran pays +25%, not +50%.
+//   2. A SAIL multihull is surcharged only for a price dated on or after
+//      MULTIHULL_BY_HULL_TYPE_FROM. Before it, hull type is ignored (Pro:
+//      pricesByHullType / resolvePricingBoatType).
+//   3. Boat-type and extra-propeller surcharges are percentages of the base.
+//   4. Growth is a percentage of base + those surcharges (not of the bare
+//      base).
+//   5. The hull total is rounded to the cent. Running gear's reduction is a
+//      separate cent-rounded amount; anode labor is added at full price; the
+//      minimum floors that service fee.
+// Rates and percentages are unchanged. Only the composition is the bill's.
+// supabase/functions/_shared/checkout-quote.ts MUST stay identical.
+
+/** First priced date on which a sail boat's hull_type (cat / tri) surcharges.
+ *  Mirrors Pro lib/hull-price.ts MULTIHULL_BY_HULL_TYPE_FROM. Delete with Pro's. */
+export const MULTIHULL_BY_HULL_TYPE_FROM = "2027-01-01";
+
+/** The business calendar the bill uses (Pro lib/dates.ts OPERATOR_TIME_ZONE). */
+const BILLING_TIME_ZONE = "America/Los_Angeles";
+
+/** Today as YYYY-MM-DD on the billing calendar. */
+export function billingTodayYmd(now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: BILLING_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/** True when a price dated `ymd` is priced by hull type (a bad date is not). */
+export function pricesByHullType(ymd) {
+  const d = typeof ymd === "string" ? ymd.slice(0, 10) : "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= MULTIHULL_BY_HULL_TYPE_FROM;
+}
+
+/** The one boat-type surcharge the bill charges, or null. */
+export function boatTypeSurcharge(boatType, hullType, ymd) {
+  if (boatType === "powerboat") return { key: "powerboat", label: "Powerboat surcharge", pct: SURCHARGES.powerboat };
+  if (boatType !== "sailboat" || !pricesByHullType(ymd)) return null;
+  if (hullType === "catamaran") return { key: "catamaran", label: "Catamaran surcharge", pct: SURCHARGES.catamaran };
+  if (hullType === "trimaran") return { key: "trimaran", label: "Trimaran surcharge", pct: SURCHARGES.trimaran };
+  return null;
+}
+
+const roundCents = (n) => Math.round(n * 100) / 100;
+
+/**
+ * One per-foot service priced as the bill prices it, at a given growth
+ * fraction (0.5 = +50%). Growth only applies to the cleaning family.
+ */
+function priceAsBilled({
+  serviceKey, rate, boatLength, boatType, hullType, propellerCount,
+  growth, anodeCount, pricedForYmd,
+}) {
+  const cleaningFamily = isCleaningFamily(serviceKey);
+  const base = rate * boatLength;
+  const type = boatTypeSurcharge(boatType, hullType, pricedForYmd);
+  const typeAmount = type ? base * type.pct : 0;
+  const props = propellerCount || 1;
+  const extraProps = cleaningFamily && props > 1 ? props - 1 : 0;
+  const propAmount = extraProps > 0 ? base * 0.1 * extraProps : 0;
+  const subtotalBeforeGrowth = base + typeAmount + propAmount;
+  const growthPct = cleaningFamily ? growth : 0;
+  const growthAmount = subtotalBeforeGrowth * growthPct;
+  const hullTotal = roundCents(subtotalBeforeGrowth + growthAmount);
+
+  const reductionCents = serviceKey === "running_gear"
+    ? Math.round(hullTotal * 100 * (1 - RUNNING_GEAR_MULTIPLIER))
+    : 0;
+  const discountedHull = hullTotal - reductionCents / 100;
+  const anodeCost = cleaningFamily && anodeCount > 0 ? anodeCount * RATES.anode : 0;
+  const serviceFee = discountedHull + anodeCost;
+  const minimumApplied = serviceFee > 0 && serviceFee < RATES.minimum;
+  const total = minimumApplied ? RATES.minimum : roundCents(serviceFee);
+
+  return {
+    base, type, typeAmount, extraProps, propAmount, growthPct, hullTotal,
+    reductionCents, anodeCost, subtotal: roundCents(serviceFee), minimumApplied, total,
+  };
+}
+
 // ── Main calculator ──
 export function calculateEstimate({
   serviceKey = "cleaning",
@@ -170,6 +258,7 @@ export function calculateEstimate({
   paintAge = "<6mo",
   lastCleaned = "<2",
   anodeCount = 0,
+  pricedForYmd = billingTodayYmd(),
 }) {
   const service = SERVICES[serviceKey];
   if (!service) return { items: [], subtotal: 0, total: 0, minimumApplied: false, rate: 0, isOneTime: true, fouling: null };
@@ -234,127 +323,78 @@ export function calculateEstimate({
   else if (frequency === "onetime") rate = RATES.onetime;
   else rate = RATES.recurring;
 
-  const baseCost = rate * boatLength;
-  const items = [];
+  // Predicted growth for cleaning-family services (the matrix cell).
+  const fouling = cleaningFamily ? lookupFouling(paintAge, lastCleaned) : null;
+  const priced = priceAsBilled({
+    serviceKey, rate, boatLength, boatType, hullType, propellerCount,
+    growth: fouling ? fouling.surcharge : 0, anodeCount, pricedForYmd,
+  });
 
+  // Itemized rows sum to the subtotal to the cent. Each hull row is rounded to
+  // the cent and growth takes the remainder of the hull total, so a cent of
+  // rounding never leaves the rows short of the bill.
+  const cents = (n) => Math.round(n * 100);
+  const items = [];
+  const baseCents = cents(priced.base);
   items.push({
     label: "Base rate",
     detail: `$${rate}/ft × ${boatLength}ft`,
-    amount: baseCost,
+    amount: baseCents / 100,
   });
-
-  let surchargeTotal = 0;
-
-  // Boat type surcharge (powerboat)
-  if (boatType === "powerboat") {
-    const pct = SURCHARGES.powerboat;
-    const amt = baseCost * pct;
-    surchargeTotal += amt;
+  let hullRowsCents = baseCents;
+  if (priced.type) {
+    const c = cents(priced.typeAmount);
+    hullRowsCents += c;
     items.push({
-      label: "Powerboat surcharge",
-      detail: `+${(pct * 100).toFixed(0)}%`,
-      amount: amt,
+      label: priced.type.label,
+      detail: `+${(priced.type.pct * 100).toFixed(0)}%`,
+      amount: c / 100,
+    });
+  }
+  if (priced.extraProps > 0) {
+    const c = cents(priced.propAmount);
+    hullRowsCents += c;
+    items.push({
+      label: `Additional propeller${priced.extraProps > 1 ? "s" : ""}`,
+      detail: `+${(priced.extraProps * 10).toFixed(0)}%`,
+      amount: c / 100,
+    });
+  }
+  if (fouling && fouling.surcharge > 0) {
+    items.push({
+      label: `Est. growth (${fouling.label})`,
+      detail: `+${(fouling.surcharge * 100).toFixed(0)}%`,
+      amount: (cents(priced.hullTotal) - hullRowsCents) / 100,
     });
   }
 
-  // Hull type surcharge (catamaran / trimaran)
-  if (hullType === "catamaran") {
-    const pct = SURCHARGES.catamaran;
-    const amt = baseCost * pct;
-    surchargeTotal += amt;
-    items.push({
-      label: "Catamaran surcharge",
-      detail: `+${(pct * 100).toFixed(0)}%`,
-      amount: amt,
-    });
-  } else if (hullType === "trimaran") {
-    const pct = SURCHARGES.trimaran;
-    const amt = baseCost * pct;
-    surchargeTotal += amt;
-    items.push({
-      label: "Trimaran surcharge",
-      detail: `+${(pct * 100).toFixed(0)}%`,
-      amount: amt,
-    });
-  }
-
-  // Propeller surcharge (cleaning services only)
-  if (cleaningFamily && propellerCount > 1) {
-    const additional = propellerCount - 1;
-    const pct = additional * 0.10;
-    const amt = baseCost * pct;
-    surchargeTotal += amt;
-    items.push({
-      label: `Additional propeller${additional > 1 ? "s" : ""}`,
-      detail: `+${(pct * 100).toFixed(0)}%`,
-      amount: amt,
-    });
-  }
-
-  // Growth surcharge (cleaning services only)
-  let fouling = null;
-  let growthAmount = 0;
-  if (cleaningFamily) {
-    fouling = lookupFouling(paintAge, lastCleaned);
-    if (fouling.surcharge > 0) {
-      const amt = baseCost * fouling.surcharge;
-      growthAmount = amt;
-      surchargeTotal += amt;
-      items.push({
-        label: `Est. growth (${fouling.label})`,
-        detail: `+${(fouling.surcharge * 100).toFixed(0)}%`,
-        amount: amt,
-      });
-    }
-  }
-
-  // Running gear skips the broad hull: the hull rate, its boat-type / hull-type
-  // / propeller surcharges and the growth surcharge all bill at 70%. The hull
-  // lines above stay at FULL price and the reduction renders as its own visible
-  // negative line, so the itemized rows still sum to the subtotal (this also
-  // matches how SailorSkills Pro itemizes the same service).
-  const hullPortion = baseCost + surchargeTotal;
-  const discountMultiplier = serviceKey === "running_gear" ? RUNNING_GEAR_MULTIPLIER : 1;
-  const reduction = hullPortion * (1 - discountMultiplier);
-  if (reduction > 0) {
+  // Running gear skips the broad hull: the hull lines above stay at FULL price
+  // and the reduction is its own negative line (the bill's runningGearAdjustment).
+  if (priced.reductionCents > 0) {
     items.push({
       label: "Running gear only",
-      detail: `${((1 - discountMultiplier) * 100).toFixed(0)}% off the full-clean rate`,
-      amount: -reduction,
+      detail: `${((1 - RUNNING_GEAR_MULTIPLIER) * 100).toFixed(0)}% off the full-clean rate`,
+      amount: -priced.reductionCents / 100,
     });
   }
-
-  // Anode installation (cleaning-family services only). Never discounted — it is
-  // pass-through labor billed on top of the reduced hull portion.
-  let anodeCost = 0;
-  if (cleaningFamily && anodeCount > 0) {
-    anodeCost = anodeCount * RATES.anode;
+  if (priced.anodeCost > 0) {
     items.push({
       label: "Anode installation",
       detail: `${anodeCount} × $${RATES.anode}`,
-      amount: anodeCost,
+      amount: priced.anodeCost,
     });
   }
 
-  const subtotal = hullPortion * discountMultiplier + anodeCost;
-  const minimumApplied = subtotal > 0 && subtotal < RATES.minimum;
-  const total = minimumApplied ? RATES.minimum : subtotal;
-
   return {
     items,
-    subtotal,
-    total,
-    minimumApplied,
+    subtotal: priced.subtotal,
+    total: priced.total,
+    minimumApplied: priced.minimumApplied,
     rate,
     isOneTime,
     fouling,
-    // Structural pieces the range/scale helpers re-price at other growth
-    // fractions without re-deriving the surcharge ladder. `fixedNoGrowth` is the
-    // FULL-price hull portion excluding growth and anodes; the reduction and the
-    // anode fees are applied by the caller in the same order as above.
-    fixedNoGrowth: hullPortion - growthAmount,
-    anodeCost,
-    discountMultiplier,
+    hullTotal: priced.hullTotal,
+    anodeCost: priced.anodeCost,
   };
 }
 
@@ -400,6 +440,7 @@ export function conditionPriceRange({
   paintAge = "<6mo",
   lastCleaned = "<2",
   anodeCount = 0,
+  pricedForYmd = billingTodayYmd(),
 } = {}) {
   if (!isCleaningFamily(serviceKey)) return null;
 
@@ -410,21 +451,23 @@ export function conditionPriceRange({
   // (Minimal = 0% growth). `base` is the amount the growth percentage applies to.
   const clean = calculateEstimate({
     serviceKey, boatLength: len, boatType, hullType, frequency,
-    propellerCount, paintAge: "<6mo", lastCleaned: "<2", anodeCount,
+    propellerCount, paintAge: "<6mo", lastCleaned: "<2", anodeCount, pricedForYmd,
   });
-  const base = clean.rate * len;
-  const priceAtSurcharge = (surcharge) =>
-    clean.discountMultiplier * (clean.fixedNoGrowth + base * surcharge) + clean.anodeCost;
+  // The bill's price for this boat at any growth fraction (growth applies to
+  // the base plus the boat-type and propeller surcharges).
+  const totalAt = (growth) => priceAsBilled({
+    serviceKey, rate: clean.rate, boatLength: len, boatType, hullType,
+    propellerCount, growth, anodeCount, pricedForYmd,
+  });
 
   const tiers = CONDITION_TIERS.map((tier) => {
-    const subtotal = priceAtSurcharge(tier.surcharge);
-    const minimumApplied = subtotal > 0 && subtotal < RATES.minimum;
+    const priced = totalAt(tier.surcharge);
     return {
       key: tier.key,
       label: tier.label,
       surcharge: tier.surcharge,
-      total: minimumApplied ? RATES.minimum : subtotal,
-      minimumApplied,
+      total: priced.total,
+      minimumApplied: priced.minimumApplied,
     };
   });
 
@@ -531,6 +574,7 @@ export function estimateScale({
   paintAge = "<6mo",
   lastCleaned = "<2",
   anodeCount = 0,
+  pricedForYmd = billingTodayYmd(),
 } = {}) {
   if (!isCleaningFamily(serviceKey)) return null;
 
@@ -543,9 +587,14 @@ export function estimateScale({
   // reduction, with the undiscounted anode fees added after it.
   const clean = calculateEstimate({
     serviceKey, boatLength: len, boatType, hullType, frequency,
-    propellerCount, paintAge: "<6mo", lastCleaned: "<2", anodeCount,
+    propellerCount, paintAge: "<6mo", lastCleaned: "<2", anodeCount, pricedForYmd,
   });
-  const base = clean.rate * len;
+  // The bill's price for this boat at any growth fraction (growth applies to
+  // the base plus the boat-type and propeller surcharges).
+  const totalAt = (growth) => priceAsBilled({
+    serviceKey, rate: clean.rate, boatLength: len, boatType, hullType,
+    propellerCount, growth, anodeCount, pricedForYmd,
+  });
 
   const hasPrediction =
     PAINT_COLS.includes(paintAge) &&
@@ -561,11 +610,7 @@ export function estimateScale({
     ? Math.max(nextSeverityStep(predictedSurcharge), predictedSurcharge)
     : SEV_SURCHARGE;
 
-  const priceAt = (frac) => {
-    const subtotal =
-      clean.discountMultiplier * (clean.fixedNoGrowth + base * frac) + clean.anodeCost;
-    return subtotal > 0 && subtotal < RATES.minimum ? RATES.minimum : subtotal;
-  };
+  const priceAt = (frac) => totalAt(frac).total;
   const minPrice = priceAt(minSurcharge);
   const maxPrice = priceAt(maxSurcharge);
   const predictedPrice = hasPrediction ? priceAt(predictedSurcharge) : null;

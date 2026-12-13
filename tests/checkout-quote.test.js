@@ -17,7 +17,7 @@ describe('deriveCheckoutQuote', () => {
       ...AVAJOGO,
       paintAge: '',
       lastCleaned: '',
-    })).toEqual({ mode: 'range', minCents: 15000, maxCents: 36600 });
+    })).toEqual({ mode: 'range', minCents: 15000, maxCents: 42188 });
   });
 
   it('keeps a partial condition capture as a range', () => {
@@ -25,7 +25,7 @@ describe('deriveCheckoutQuote', () => {
       ...AVAJOGO,
       paintAge: '2+yr',
       lastCleaned: '',
-    })).toEqual({ mode: 'range', minCents: 15000, maxCents: 36600 });
+    })).toEqual({ mode: 'range', minCents: 15000, maxCents: 42188 });
   });
 
   it('uses the live exact prediction for Avajogo at four-year paint and 9-12 months', () => {
@@ -33,7 +33,7 @@ describe('deriveCheckoutQuote', () => {
       ...AVAJOGO,
       paintAge: '2+yr',
       lastCleaned: '9-12',
-    })).toEqual({ mode: 'exact', amountCents: 36600 });
+    })).toEqual({ mode: 'exact', amountCents: 42188 });
   });
 
   it('ignores a stale URL estimate after the customer changes known conditions', () => {
