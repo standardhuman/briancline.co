@@ -595,8 +595,10 @@ export default function Detailing() {
   return (
     <div>
       <PageMeta
-        title="Boat Detailing – San Francisco Bay Area | Brian Cline"
-        description="Professional boat detailing on San Francisco Bay. Wash, wax, polish, metal polishing, teak care, and gelcoat restoration. Serving Berkeley, Emeryville, Richmond, and Oakland marinas. Instant estimates."
+        title="Boat Detailing: Berkeley, Emeryville, Oakland, Richmond | Brian Cline"
+        // Kept at 160 characters or fewer (Bing flags longer descriptions).
+        description="Boat wash, wax, polish, teak care and gelcoat restoration at Berkeley, Emeryville, Richmond and Oakland marinas on San Francisco Bay. Instant estimates."
+        canonical="/boat-detailing"
       />
       <JsonLd data={{
         "@context": "https://schema.org",
@@ -604,7 +606,12 @@ export default function Detailing() {
         "name": "Boat Detailing - San Francisco Bay",
         "description": "Complete above-waterline boat detailing services including wash, wax, polish, metal polishing, teak care, and gelcoat restoration throughout San Francisco Bay marinas.",
         "provider": { "@id": "https://briancline.co/#vessel-management" },
-        "areaServed": { "@type": "Place", "name": "San Francisco Bay Area" },
+        "areaServed": [
+          { "@type": "Place", "name": "Berkeley marinas, California" },
+          { "@type": "Place", "name": "Emeryville marinas, California" },
+          { "@type": "Place", "name": "Richmond marinas, California" },
+          { "@type": "Place", "name": "Oakland marinas, California" }
+        ],
         "serviceType": "Boat Detailing",
         "url": "https://briancline.co/boat-detailing"
       }} />
