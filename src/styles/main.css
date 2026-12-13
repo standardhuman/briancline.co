@@ -200,7 +200,7 @@ textarea:focus {
    ───────────────────────────────────────────────── */
 .hero-section {
   position: relative;
-  background: url('/images/hero-bg.png') center center / cover no-repeat;
+  background: url('/images/hero-bg.webp') center center / cover no-repeat;
 }
 
 .hero-section::before {
