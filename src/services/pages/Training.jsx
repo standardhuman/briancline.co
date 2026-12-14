@@ -63,7 +63,7 @@ export default function Training() {
       }} />
       <PageHero
         title="Private Sailing and Powerboat Lessons"
-        subtitle="One-on-one instruction on your boat, tailored to your goals. No group classes, no strangers — just you, your boat, and a decade of teaching experience."
+        subtitle="One-on-one instruction on your boat, tailored to your goals. No group classes, no strangers — just you, your boat, and nearly 20 years of teaching experience."
         credentials="Former Ferry Captain · US Sailing Cruising Instructor"
         cta="Book a Free Consultation"
         ctaHref="https://schedule.briancline.co/sailing"
@@ -173,7 +173,7 @@ export default function Training() {
               <h2 className="text-3xl font-bold text-foreground mb-6">About Your Instructor</h2>
               <div className="space-y-4 text-gray-600 leading-relaxed">
                 <p>
-                  Over more than a decade of instructing, hundreds of students have entrusted me to develop their confidence as recreational and professional mariners in the most challenging conditions around. From fundamental sailing skills to long-distance cruising, I specialize in calm, high-quality training tailored to your specific goals.
+                  Over nearly 20 years of instructing, hundreds of students have entrusted me to develop their confidence as recreational and professional mariners in the most challenging conditions around. From fundamental sailing skills to long-distance cruising, I specialize in calm, high-quality training tailored to your specific goals.
                 </p>
                 <p>
                   Your training starts with a free 1-hour planning session and complimentary vessel inspection. Together we'll discuss your goals, go over your vessel, and develop a plan that works for you. You'll leave knowing how to move forward in a practical, actionable way — and you'll know exactly what your boat needs, if anything, to be a safe, functional vessel.

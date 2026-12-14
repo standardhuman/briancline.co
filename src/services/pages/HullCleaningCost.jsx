@@ -18,6 +18,7 @@ const pct = (n) => `${Math.round(n * 100)}%`;
 const money = (n) => formatCurrency(n);
 // Rates come from the code at build time, so the build month is when they were last confirmed.
 const AS_OF = new Date().toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "America/Los_Angeles" });
+const AS_OF_YEAR = new Date().toLocaleDateString("en-US", { year: "numeric", timeZone: "America/Los_Angeles" });
 
 const LENGTHS = [26, 30, 35, 40, 45];
 
@@ -85,7 +86,7 @@ export default function HullCleaningCost() {
   return (
     <div className="min-h-screen bg-white">
       <PageMeta
-        title={`Hull Cleaning Cost at Berkeley Marina (${AS_OF}): ${money(RATES.recurring)}/ft | Brian Cline Diving and Hull Cleaning`}
+        title={`Berkeley Hull Cleaning Cost (${AS_OF_YEAR}): ${money(RATES.recurring)}/ft | Brian Cline`}
         // Kept at 160 characters or fewer (Bing flags longer descriptions).
         description={`Hull cleaning cost at Berkeley Marina: ${money(RATES.recurring)}/ft recurring, ${money(RATES.onetime)}/ft one-time, ${money(RATES.minimum)} minimum. Price table by boat length, surcharges and an instant estimate.`}
         canonical="/hull-cleaning/cost"
